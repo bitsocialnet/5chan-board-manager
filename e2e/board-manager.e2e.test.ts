@@ -55,7 +55,7 @@ describe('board manager E2E', () => {
         // Active sort: T4 (newest), T3, T2, T1 (oldest)
         // T1 and T2 are beyond capacity and should be archived
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           perPage: 1,
@@ -109,7 +109,7 @@ describe('board manager E2E', () => {
 
         // capacity = 5 * 1 = 5, we only have 3 threads — all within capacity
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           perPage: 5,
@@ -209,7 +209,7 @@ describe('board manager E2E', () => {
         await waitForCommunity(sub, () => sub.pageSorts?.posts?.active?.name === SORT_NAME, 'the sort to be published')
 
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           bumpLimit: 7,
@@ -245,7 +245,7 @@ describe('board manager E2E', () => {
 
         // capacity = 1 * 2 = 2: only the thread that sank below B and C goes
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           bumpLimit: 1,
@@ -281,7 +281,7 @@ describe('board manager E2E', () => {
         await publishThreadPastBumpLimit(sub, address)
 
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           bumpLimit: 1,
@@ -311,7 +311,7 @@ describe('board manager E2E', () => {
         const { a, b, c } = await publishThreadPastBumpLimit(sub, address)
 
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           bumpLimit: 1,
@@ -360,7 +360,7 @@ describe('board manager E2E', () => {
         // are guaranteed to arrive — the purge sweep is what makes this
         // deterministic rather than a race against unrelated board activity.
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           perPage: 1,
@@ -415,7 +415,7 @@ describe('board manager E2E', () => {
         const pinMod = await pkc.createCommentModeration({
           commentCid: t3.cid,
           commentModeration: { pinned: true },
-          communityAddress: address,
+          communityPublicKey: address,
           signer: modSigner,
         })
         await pinMod.publish()
@@ -426,7 +426,7 @@ describe('board manager E2E', () => {
         // capacity=1, so among non-pinned (T1, T2), only 1 fits
         // Active sort: T2 (newer), T1 (older) → T1 beyond capacity
         boardManager = await startBoardManager({
-          communityAddress: address,
+          communityPublicKey: address,
           pkcRpcUrl: RPC_URL,
           boardDir: dir,
           perPage: 1,

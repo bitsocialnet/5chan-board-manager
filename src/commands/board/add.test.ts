@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 vi.mock('../../board-validator.js', () => ({
-  validateBoardAddress: vi.fn(),
+  resolveHostedCommunities: vi.fn(),
 }))
 
 vi.mock('../../community-defaults.js', () => ({
@@ -25,7 +25,7 @@ vi.mock('../../preset-editor.js', () => ({
   parsePresetJsonc: vi.fn((raw: string) => JSON.parse(raw)),
 }))
 
-import { validateBoardAddress } from '../../board-validator.js'
+import { resolveHostedCommunities } from '../../board-validator.js'
 import {
   applyCommunityDefaultsToBoard,
   getCommunityDefaultsPreset,
@@ -35,7 +35,12 @@ import type { CommunityDefaultsPreset } from '../../community-defaults.js'
 import { loadConfig, saveGlobalConfig } from '../../config-manager.js'
 import BoardAdd from './add.js'
 
-const mockValidate = vi.mocked(validateBoardAddress)
+const mockValidate = vi.mocked(resolveHostedCommunities)
+
+/** The public key the fake RPC node hosts a name under. */
+function keyOf(name: string): string {
+  return '12D3KooW' + name.replace(/[^1-9A-HJ-NP-Za-km-z]/g, '')
+}
 const mockApplyDefaults = vi.mocked(applyCommunityDefaultsToBoard)
 const mockGetPreset = vi.mocked(getCommunityDefaultsPreset)
 const mockLoadPreset = vi.mocked(loadCommunityDefaultsPreset)
@@ -59,8 +64,8 @@ function makeTmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'board-add-test-'))
 }
 
-function writeBoardConfig(dir: string, board: { address: string;[key: string]: unknown }): void {
-  const boardDir = join(dir, 'boards', board.address)
+function writeBoardConfig(dir: string, board: { publicKey: string;[key: string]: unknown }): void {
+  const boardDir = join(dir, 'boards', board.publicKey)
   mkdirSync(boardDir, { recursive: true })
   writeFileSync(join(boardDir, 'config.json'), JSON.stringify(board))
 }
@@ -110,7 +115,8 @@ describe('board add command', () => {
 
   beforeEach(() => {
     mockValidate.mockReset()
-    mockValidate.mockResolvedValue(undefined)
+    mockValidate.mockImplementation(async (names) =>
+      names.map((name) => ({ name, publicKey: keyOf(name), address: name, started: true })))
     mockApplyDefaults.mockReset()
     mockApplyDefaults.mockResolvedValue({ applied: true, changedFields: ['features'] })
     mockGetPreset.mockReset()
@@ -138,7 +144,7 @@ describe('board add command', () => {
     const config = loadConfig(dir)
     expect(config.boards).toHaveLength(1)
     expect(config.boards[0]).toEqual({
-      address: 'new-board.bso',
+      publicKey: '12D3KooWnewboardbso',
       perPage: 15,
       pages: 10,
       bumpLimit: 300,
@@ -150,7 +156,7 @@ describe('board add command', () => {
     const dir = tmpDir()
     await runCommand(['board.bso', '--rpc-url', 'ws://test:9138'], dir)
 
-    expect(mockValidate).toHaveBeenCalledWith('board.bso', 'ws://test:9138')
+    expect(mockValidate).toHaveBeenCalledWith(['board.bso'], 'ws://test:9138')
   })
 
   it('applies defaults by default in interactive mode', async () => {
@@ -175,7 +181,7 @@ describe('board add command', () => {
 
     const config = loadConfig(dir)
     expect(config.boards[0]).toEqual({
-      address: 'board.bso',
+      publicKey: '12D3KooWboardbso',
       perPage: 25,
       pages: 5,
       bumpLimit: 500,
@@ -185,18 +191,18 @@ describe('board add command', () => {
 
   it('does not overwrite existing boards', async () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'existing.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWexistingbso' })
 
     await runCommand(['new.bso'], dir)
 
     const config = loadConfig(dir)
     expect(config.boards).toHaveLength(2)
-    expect(config.boards.map((b) => b.address).sort()).toEqual(['existing.bso', 'new.bso'])
+    expect(config.boards.map((b) => b.publicKey).sort()).toEqual(['12D3KooWexistingbso', '12D3KooWnewbso'])
   })
 
   it('throws when board already exists', async () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'dup.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWdupbso' })
 
     await expect(runCommand(['dup.bso'], dir)).rejects.toThrow('already exists')
     expect(mockApplyDefaults).not.toHaveBeenCalled()
@@ -204,7 +210,7 @@ describe('board add command', () => {
 
   it('duplicate check runs before interactive prompt', async () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'dup.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWdupbso' })
 
     const promptSpy = vi.fn()
     const cmd = new BoardAdd(['dup.bso'], {} as never)
@@ -374,7 +380,7 @@ describe('board add command', () => {
 
   it('fails command and does not add board if applying defaults fails', async () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'existing.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWexistingbso' })
 
     mockApplyDefaults.mockRejectedValue(new Error('no moderator rights'))
     await expect(
@@ -383,7 +389,7 @@ describe('board add command', () => {
 
     const config = loadConfig(dir)
     expect(config.boards).toHaveLength(1)
-    expect(config.boards[0].address).toBe('existing.bso')
+    expect(config.boards[0].publicKey).toBe('12D3KooWexistingbso')
   })
 
   it('throws when validation fails', async () => {
@@ -404,7 +410,7 @@ describe('board add command', () => {
     await runCommand(['board.bso', '--skip-apply-defaults'], dir, { interactive: false })
 
     const config = loadConfig(dir)
-    expect(config.boards[0]).toEqual({ address: 'board.bso' })
+    expect(config.boards[0]).toEqual({ publicKey: '12D3KooWboardbso' })
   })
 
   it('cli flag overrides override interactive preset values', async () => {
@@ -424,7 +430,7 @@ describe('board add command', () => {
     const dir = tmpDir()
     await runCommand(['my-board.bso', '--skip-apply-defaults'], dir, { interactive: false })
 
-    expect(existsSync(join(dir, 'boards', 'my-board.bso', 'config.json'))).toBe(true)
+    expect(existsSync(join(dir, 'boards', keyOf('my-board.bso'), 'config.json'))).toBe(true)
   })
 
   it('throws descriptive error for unknown flag', async () => {
@@ -445,13 +451,52 @@ describe('board add command', () => {
     await expect(runCommand(['new.bso', '--title', 'My Board'], dir)).rejects.toThrow('5chan settings')
   })
 
+  describe('boards are stored under the public key', () => {
+    it('writes boards/<publicKey>/config.json for a board added by name', async () => {
+      const dir = tmpDir()
+      await runCommand(['named.bso', '--skip-apply-defaults'], dir, { interactive: false })
+
+      expect(existsSync(join(dir, 'boards', keyOf('named.bso'), 'config.json'))).toBe(true)
+      expect(existsSync(join(dir, 'boards', 'named.bso'))).toBe(false)
+      expect(loadConfig(dir).boards).toEqual([{ publicKey: keyOf('named.bso') }])
+    })
+
+    it('refuses a board already configured, whether it is given by name or by key', async () => {
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: keyOf('named.bso') })
+      mockValidate.mockImplementation(async (refs) =>
+        refs.map(() => ({ name: 'named.bso', publicKey: keyOf('named.bso'), address: 'named.bso', started: true })))
+
+      await expect(runCommand(['named.bso', '--skip-apply-defaults'], dir, { interactive: false }))
+        .rejects.toThrow('Board "named.bso" already exists in config')
+      await expect(runCommand([keyOf('named.bso'), '--skip-apply-defaults'], dir, { interactive: false }))
+        .rejects.toThrow('already exists in config')
+    })
+
+    it('refuses a name and a key of the same community in one invocation', async () => {
+      const dir = tmpDir()
+      mockValidate.mockImplementation(async (refs) =>
+        refs.map(() => ({ name: 'named.bso', publicKey: keyOf('named.bso'), address: 'named.bso', started: true })))
+
+      await expect(runCommand(['named.bso', keyOf('named.bso'), '--skip-apply-defaults'], dir, { interactive: false }))
+        .rejects.toThrow(`"named.bso" and "${keyOf('named.bso')}" are the same community`)
+      expect(loadConfig(dir).boards).toEqual([])
+    })
+
+    it('applies the preset to the community by its address', async () => {
+      const dir = tmpDir()
+      await runCommand(['named.bso', '--apply-defaults'], dir, { interactive: false })
+      expect(mockApplyDefaults.mock.calls[0]?.[0]).toBe('named.bso')
+    })
+  })
+
   describe('multiple addresses', () => {
     it('adds multiple boards in one invocation', async () => {
       const dir = tmpDir()
       await runCommand(['a.bso', 'b.bso', 'c.bso'], dir)
 
       const config = loadConfig(dir)
-      expect(config.boards.map((b) => b.address).sort()).toEqual(['a.bso', 'b.bso', 'c.bso'])
+      expect(config.boards.map((b) => b.publicKey).sort()).toEqual(['12D3KooWabso', '12D3KooWbbso', '12D3KooWcbso'])
     })
 
     it('validates every supplied address with the same rpc url', async () => {
@@ -462,8 +507,7 @@ describe('board add command', () => {
         { interactive: false },
       )
 
-      expect(mockValidate.mock.calls.map((c) => c[0])).toEqual(['a.bso', 'b.bso', 'c.bso'])
-      expect(mockValidate.mock.calls.every((c) => c[1] === 'ws://x:1')).toBe(true)
+      expect(mockValidate.mock.calls).toEqual([[['a.bso', 'b.bso', 'c.bso'], 'ws://x:1']])
     })
 
     it('applies defaults to every supplied address', async () => {
@@ -487,8 +531,8 @@ describe('board add command', () => {
       )
 
       const config = loadConfig(dir)
-      const a = config.boards.find((b) => b.address === 'a.bso')
-      const b = config.boards.find((b) => b.address === 'b.bso')
+      const a = config.boards.find((b) => b.publicKey === '12D3KooWabso')
+      const b = config.boards.find((b) => b.publicKey === '12D3KooWbbso')
       expect(a?.perPage).toBe(99)
       expect(b?.perPage).toBe(99)
     })
@@ -504,21 +548,21 @@ describe('board add command', () => {
 
     it('errors and writes nothing when any address already exists', async () => {
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'b.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
 
       await expect(
         runCommand(['a.bso', 'b.bso', 'c.bso', '--apply-defaults'], dir, { interactive: false }),
       ).rejects.toThrow('"b.bso" already exists')
 
       const config = loadConfig(dir)
-      expect(config.boards.map((b) => b.address)).toEqual(['b.bso'])
+      expect(config.boards.map((b) => b.publicKey)).toEqual(['12D3KooWbbso'])
       expect(mockApplyDefaults).not.toHaveBeenCalled()
     })
 
     it('lists every existing conflict in the error message', async () => {
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'a.bso' })
-      writeBoardConfig(dir, { address: 'c.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWcbso' })
 
       await expect(
         runCommand(['a.bso', 'b.bso', 'c.bso', '--apply-defaults'], dir, { interactive: false }),
@@ -538,7 +582,7 @@ describe('board add command', () => {
 
       const config = loadConfig(dir)
       // a.bso was saved before the failure; b.bso and c.bso were not
-      expect(config.boards.map((b) => b.address)).toEqual(['a.bso'])
+      expect(config.boards.map((b) => b.publicKey)).toEqual(['12D3KooWabso'])
     })
 
     it('shows a single interactive prompt covering every address', async () => {

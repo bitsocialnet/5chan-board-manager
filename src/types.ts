@@ -33,7 +33,8 @@ export interface ModerationReasons {
 export type DeprecatedModerationReason = 'archiveBumpLimit' | 'lockBumpLimit'
 
 export interface BoardManagerOptions {
-  communityAddress: string
+  /** Public key of the board's community: the board's identity, which a rename does not change. */
+  communityPublicKey: string
   pkcRpcUrl: string
   boardDir: string
   userAgent?: string
@@ -44,7 +45,6 @@ export interface BoardManagerOptions {
   bumpLimit?: number
   archivePurgeSeconds?: number
   moderationReasons?: ModerationReasons
-  onAddressChange?: (oldAddress: string, newAddress: string) => void
   /**
    * How often to sweep for archived threads whose retention has expired, in ms.
    * Archiving is driven by community `update` events, but purging is time-based:
@@ -80,13 +80,18 @@ export interface FileLock {
 }
 
 export interface BoardManagerState {
+  /** Keyed by the community's public key. */
   signers: Record<string, SignerState>
   archivedThreads: Record<string, ArchivedThread>
 }
 
 /** Per-board config entry in the multi-board config file */
 export interface BoardConfig {
-  address: string
+  /**
+   * Public key of the board's community, also the name of the board's directory. The community's
+   * name is not stored: it is read from the RPC node, which owns it.
+   */
+  publicKey: string
   perPage?: number
   pages?: number
   bumpLimit?: number
@@ -116,6 +121,14 @@ export interface MultiBoardConfig {
   userAgent?: string
   defaults?: BoardDefaults
   boards: BoardConfig[]
+  /** Board directories whose config could not be loaded. The other boards are unaffected. */
+  invalidBoards?: InvalidBoardConfig[]
+}
+
+/** A directory under boards/ whose config.json is missing, malformed or not for that directory. */
+export interface InvalidBoardConfig {
+  dirName: string
+  error: Error
 }
 
 /** Result of starting multi-board managers */

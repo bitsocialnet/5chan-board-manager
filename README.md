@@ -52,23 +52,28 @@ Raise the limits in the preset before running `5chan board add`, or on an existi
 
 ### Config Directory Layout
 
-Config and state are stored per-board under `~/.config/5chan/`, managed via `5chan board add/edit/remove` or manual editing:
+Config and state are stored per-board under `~/.config/5chan/`, managed via `5chan board add/edit/remove` or manual editing. Each board has a directory named after the **public key of its community**:
 
 ```
 ~/.config/5chan/
+├── .layout-version                # written by 5chan, see "Upgrading from 0.2.x"
 ├── global.json                    # shared settings (rpcUrl, defaults)
 └── boards/
-    ├── random.bso/
-    │   ├── config.json            # { "address": "random.bso" }
+    ├── 12D3KooWGC8B.../
+    │   ├── config.json            # { "publicKey": "12D3KooWGC8B..." }
     │   ├── state.json             # auto-created (signers, archivedThreads)
     │   └── state.json.lock        # transient lock file
-    ├── tech.bso/
-    │   └── config.json            # { "address": "tech.bso", "bumpLimit": 500 }
-    ├── flash.bso/
-    │   └── config.json            # { "address": "flash.bso", "perPage": 30, "pages": 1 }
-    └── custom.bso/
-        └── config.json            # { "address": "custom.bso", "moderationReasons": { ... } }
+    ├── 12D3KooWAbc1.../
+    │   └── config.json            # { "publicKey": "12D3KooWAbc1...", "bumpLimit": 500 }
+    └── 12D3KooWXyz9.../
+        └── config.json            # { "publicKey": "12D3KooWXyz9...", "moderationReasons": { ... } }
 ```
+
+- **The public key is the board's identity.** It does not change when the board is renamed, so nothing on disk moves when a board gets a name (`random.bso`) or a new one.
+- **The name is not stored.** bitsocial-cli owns it, and 5chan reads it from there whenever it shows or logs a board. `5chan board add/edit/remove` take a name or a public key, and `5chan board list` prints both.
+- **bitsocial-cli must be running** for every `5chan board` command and for `5chan start`. They fail with an error when the RPC node is unreachable.
+- **`publicKey` must match the directory name.** A directory whose `config.json` names another key, or does not load, is reported (`cannot load board directory ...` in the log, `FAILED:` on start, a warning in `5chan board list`) and skipped. The other boards run normally.
+- 5chan only writes a board's `config.json` from a `5chan board` command. The running daemon never changes it.
 
 **global.json** (optional):
 ```json
@@ -89,14 +94,14 @@ Config and state are stored per-board under `~/.config/5chan/`, managed via `5ch
 }
 ```
 
-**Minimal config:** a single directory `boards/my-board.bso/config.json` containing `{ "address": "my-board.bso" }`
+**Minimal config:** a single directory `boards/<publicKey>/config.json` containing `{ "publicKey": "<publicKey>" }`. `bitsocial community list` shows each community's public key.
 
-All fields except each board's `address` are optional:
+All fields except each board's `publicKey` are optional:
 - `rpcUrl` — falls back to `PKC_RPC_WS_URL` env var, then `ws://localhost:9138`
 - `defaults` — applied to all boards unless overridden per-board
 - Per-board fields (`perPage`, `pages`, `bumpLimit`, `archivePurgeSeconds`, `moderationReasons`) override `defaults`
 - `moderationReasons` — optional object with `archiveCapacity`, `purgeArchived`, `purgeDeleted`, `purgeCapacity` string fields (`purgeCapacity` applies only to boards without an archive). `archiveBumpLimit` and `lockBumpLimit` are deprecated: still accepted so older configs load, but ignored (a warning is logged), since threads at the bump limit are no longer archived or locked. Per-board values override defaults per-field (not the whole object). These reason strings are passed to `createCommentModeration()` so PKC clients can display why a thread was archived or purged.
-- Board directory names must match the address field in `config.json`
+- A board directory is named after the `publicKey` in its `config.json`
 
 
 
@@ -267,8 +272,8 @@ docker run -d -v /path/to/data:/data 5chan-board-manager
 | Container path | Description |
 |---|---|
 | `/data/5chan/global.json` | Global config (optional — rpcUrl, defaults) |
-| `/data/5chan/boards/<address>/config.json` | Per-board config (created by `5chan board add`) |
-| `/data/5chan/boards/<address>/state.json` | Per-board state (auto-created: signers, archived threads) |
+| `/data/5chan/boards/<publicKey>/config.json` | Per-board config (created by `5chan board add`) |
+| `/data/5chan/boards/<publicKey>/state.json` | Per-board state (auto-created: signers, archived threads) |
 
 ### Board creation and defaults preset
 
@@ -713,7 +718,7 @@ _See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-m
 
 `5chan start` watches the config directory (`boards/` and `global.json`) using chokidar with a 200ms debounce, plus a periodic reconcile (every 2s) that guarantees changes are picked up even if the OS watcher drops events (e.g. inotify queue overflow). Changes that arrive while a reload is already running are queued and applied right after it. When any config file changes:
 
-1. Loads and validates the new config
+1. Loads and validates the new config. A board directory that does not load is logged once and skipped; a board already running keeps running on the config it started with until its file is fixed
 2. Diffs old vs new boards
 3. Stops board managers for removed boards
 4. Restarts board managers for boards with changed config
@@ -753,32 +758,43 @@ The board manager detects comments and replies that were deleted by their author
 
 On startup for each board (using the internally-created PKC instance):
 
-1. Check state JSON for a signer private key for this board address
+1. Check state JSON for a signer private key for this board's public key
 2. If none exists, create one via `pkc.createSigner()` and save to state JSON
 3. Check board roles via `community.roles` for the signer's address
 4. If not a mod, auto-add via `community.edit()` (works because we run on `LocalCommunity` or `RpcLocalCommunity` — we own the board)
 
 Logged via `pkc-logger` when creating signer or adding mod role.
 
-## Address Change Handling
+## Board Renames
 
-When bitsocial-cli changes a board's address (e.g., from a hash like `12D3KooW...` to a named address like `random.bso`), the board manager detects the change automatically via the pkc-js `update` event and migrates all associated files:
+A board is stored under its community's public key, so renaming it in bitsocial-cli (from a key like `12D3KooW...` to `random.bso`, or from one name to another) changes nothing in the config directory:
 
-1. Signer key is moved to the new address in the state file
-2. Board directory is renamed from `boards/{oldAddress}/` to `boards/{newAddress}/` (with updated `address` field in `config.json`)
-3. Lock file is re-acquired for the new address
-4. Internal maps are updated so moderation continues uninterrupted
+- The directory, `config.json`, `state.json`, the lock and the mod signer stay where they are. No restart is needed.
+- The running board manager logs `community <publicKey> is now addressed as <new name>`, loads the community again by its public key (pkc-js stops delivering updates to a community loaded under its previous name), and keeps moderating.
+- Moderations are addressed to the community's public key, never to its name, so they do not depend on the new name having resolved yet.
 
-The mod signer carries over to the new address — no need to re-assign the moderator role. If the migration fails (e.g., lock conflict on the new address), the board manager logs the error and continues operating under the old address.
+A community's public key cannot be changed. To move a board to another community, `5chan board remove` it and `5chan board add` the other one: the new community gets its own mod signer.
+
+## Upgrading from 0.2.x
+
+Before 0.3.0 a board lived in `boards/<address>/` and its `config.json` held `"address"`, where the address was the board's name when it had one. The first `5chan start` (or `5chan board` command) after upgrading converts the config directory, once:
+
+1. It asks bitsocial-cli for the public key of each board's community.
+2. It moves the signer in `state.json` from the address to the public key, rewrites `config.json` to hold `publicKey` instead of `address`, and renames the directory to the public key. Archived-thread state and the mod signer are kept.
+3. It writes `.layout-version` in the config directory, and logs `Moved board <address> to boards/<publicKey>/` for each board it renamed.
+
+- **bitsocial-cli must be reachable.** If it is not, or a board's community cannot be found, nothing is changed and the command exits with an error; the next start tries again. In Docker the restart policy does that for you.
+- **It runs once.** With `.layout-version` present, a `config.json` that still holds `address` is reported as an error and is not converted.
+- **It is one-way.** A 0.2.x version does not find the boards of a converted directory, so back up the config directory first if you may need to downgrade.
 
 ## State Persistence
 
-State is stored as `state.json` inside each board's directory (`boards/{address}/state.json`), alongside the board's `config.json`.
+State is stored as `state.json` inside each board's directory (`boards/{publicKey}/state.json`), alongside the board's `config.json`.
 
 ```json
 {
   "signers": {
-    "<boardAddress>": { "privateKey": "..." }
+    "<boardPublicKey>": { "privateKey": "..." }
   },
   "archivedThreads": {
     "<commentCid>": { "archivedTimestamp": 1234567890 }
@@ -942,6 +958,8 @@ PKC_RPC_WS_URL=ws://localhost:9138/YOUR-AUTH-KEY npm run test:e2e
 ```
 
 The in-process RPC server registers `@pkcprotocol/active-page-sort` (a devDependency) for the bump-limit tests; an external RPC server needs it installed (`bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7`).
+
+The in-process RPC server also has a test name resolver, so a test can give a community a `.bso` name. The named-board test is skipped against an external RPC server, which has no such resolver.
 
 ## Differences from 4chan
 

@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { loadConfig } from '../config-manager.js'
 import { startBoardManagers, type BoardManagers } from '../board-managers.js'
 import { pipeDebugLogsToLogFile } from '../file-logger.js'
+import { migrateBoardLayoutIfNeeded } from '../layout-migration.js'
+import { resolveRpcUrlForConfigDir } from '../multi-config.js'
 import { LOG_PATH } from '../defaults.js'
 
 export default class Start extends Command {
@@ -93,11 +95,16 @@ uncaught errors still reach the terminal.`
     process.on('SIGTERM', onSignal)
 
     try {
+      const migrated = await migrateBoardLayoutIfNeeded(configDir, resolveRpcUrlForConfigDir(configDir))
+      for (const board of migrated) {
+        this.log(`Moved board ${board.from} to boards/${board.publicKey}/`)
+      }
+
       const config = loadConfig(configDir)
 
       if (config.boards.length === 0) {
         this.log('No boards configured. Waiting for boards to be added...')
-        this.log('Use "5chan board add <address>" to add a board.')
+        this.log('Use "5chan board add <name or public key>" to add a board.')
       }
 
       this.log(`Starting board managers for ${config.boards.length} board(s)...`)

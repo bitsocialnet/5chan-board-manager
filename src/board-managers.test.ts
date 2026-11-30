@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { startBoardManagers } from './board-managers.js'
-import { saveBoardConfig } from './config-manager.js'
+import { loadConfig, saveBoardConfig } from './config-manager.js'
 import type { BoardManagerOptions, BoardManagerResult, MultiBoardConfig } from './types.js'
 
 vi.mock('./board-manager.js', () => ({
@@ -41,8 +41,8 @@ function writeGlobalConfig(dir: string, config: unknown): void {
   writeFileSync(join(dir, 'global.json'), JSON.stringify(config))
 }
 
-function writeBoardConfig(dir: string, board: { address: string;[key: string]: unknown }): void {
-  const boardDir = join(dir, 'boards', board.address)
+function writeBoardConfig(dir: string, board: { publicKey: string;[key: string]: unknown }): void {
+  const boardDir = join(dir, 'boards', board.publicKey)
   mkdirSync(boardDir, { recursive: true })
   writeFileSync(join(boardDir, 'config.json'), JSON.stringify(board))
 }
@@ -75,17 +75,17 @@ describe('startBoardManagers', () => {
       .mockResolvedValueOnce({ stop: stopB })
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'a.bso' })
-    writeBoardConfig(dir, { address: 'b.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
     const config: MultiBoardConfig = {
-      boards: [{ address: 'a.bso' }, { address: 'b.bso' }],
+      boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }],
     }
 
     const manager = await startBoardManagers(dir, config)
 
     expect(manager.boardManagers.size).toBe(2)
-    expect(manager.boardManagers.has('a.bso')).toBe(true)
-    expect(manager.boardManagers.has('b.bso')).toBe(true)
+    expect(manager.boardManagers.has('12D3KooWabso')).toBe(true)
+    expect(manager.boardManagers.has('12D3KooWbbso')).toBe(true)
     expect(manager.errors.size).toBe(0)
 
     await manager.stop()
@@ -97,18 +97,18 @@ describe('startBoardManagers', () => {
       .mockResolvedValueOnce({ stop: makeStopFn() })
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'a.bso' })
-    writeBoardConfig(dir, { address: 'b.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
     const config: MultiBoardConfig = {
-      boards: [{ address: 'a.bso' }, { address: 'b.bso' }],
+      boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }],
     }
 
     const manager = await startBoardManagers(dir, config)
 
     expect(manager.boardManagers.size).toBe(1)
-    expect(manager.boardManagers.has('b.bso')).toBe(true)
+    expect(manager.boardManagers.has('12D3KooWbbso')).toBe(true)
     expect(manager.errors.size).toBe(1)
-    expect(manager.errors.get('a.bso')?.message).toBe('connection refused')
+    expect(manager.errors.get('12D3KooWabso')?.message).toBe('connection refused')
 
     await manager.stop()
   })
@@ -119,10 +119,10 @@ describe('startBoardManagers', () => {
       .mockRejectedValueOnce(new Error('timeout'))
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'a.bso' })
-    writeBoardConfig(dir, { address: 'b.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
     const config: MultiBoardConfig = {
-      boards: [{ address: 'a.bso' }, { address: 'b.bso' }],
+      boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }],
     }
 
     await expect(startBoardManagers(dir, config)).rejects.toThrow(
@@ -161,19 +161,19 @@ describe('startBoardManagers', () => {
     mockStartBoardManager.mockResolvedValue({ stop: makeStopFn() })
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', bumpLimit: 500 })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', bumpLimit: 500 })
     const config: MultiBoardConfig = {
       rpcUrl: 'ws://test:9138',
       defaults: { perPage: 20 },
-      boards: [{ address: 'x.bso', bumpLimit: 500 }],
+      boards: [{ publicKey: '12D3KooWxbso', bumpLimit: 500 }],
     }
 
     const manager = await startBoardManagers(dir, config)
 
     const opts = mockStartBoardManager.mock.calls[0][0] as BoardManagerOptions
-    expect(opts.communityAddress).toBe('x.bso')
+    expect(opts.communityPublicKey).toBe('12D3KooWxbso')
     expect(opts.pkcRpcUrl).toBe('ws://test:9138')
-    expect(opts.boardDir).toBe(join(dir, 'boards', 'x.bso'))
+    expect(opts.boardDir).toBe(join(dir, 'boards', '12D3KooWxbso'))
     expect(opts.perPage).toBe(20)
     expect(opts.bumpLimit).toBe(500)
 
@@ -192,11 +192,11 @@ describe('startBoardManagers', () => {
       expect(manager.boardManagers.size).toBe(0)
 
       // Add a board config file (simulating "5chan board add")
-      writeBoardConfig(dir, { address: 'new.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWnewbso' })
 
       await waitForReload(() => {
         expect(manager.boardManagers.size).toBe(1)
-        expect(manager.boardManagers.has('new.bso')).toBe(true)
+        expect(manager.boardManagers.has('12D3KooWnewbso')).toBe(true)
       })
 
       await manager.stop()
@@ -210,20 +210,20 @@ describe('startBoardManagers', () => {
         .mockResolvedValueOnce({ stop: stopNew })
 
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'a.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
       const config: MultiBoardConfig = {
-        boards: [{ address: 'a.bso' }],
+        boards: [{ publicKey: '12D3KooWabso' }],
       }
 
       const manager = await startBoardManagers(dir, config)
       expect(manager.boardManagers.size).toBe(1)
 
       // Add new board config file
-      writeBoardConfig(dir, { address: 'new.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWnewbso' })
 
       await waitForReload(() => {
         expect(manager.boardManagers.size).toBe(2)
-        expect(manager.boardManagers.has('new.bso')).toBe(true)
+        expect(manager.boardManagers.has('12D3KooWnewbso')).toBe(true)
       })
 
       await manager.stop()
@@ -237,22 +237,22 @@ describe('startBoardManagers', () => {
         .mockResolvedValueOnce({ stop: stopNew })
 
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'a.bso', bumpLimit: 300 })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
       const config: MultiBoardConfig = {
-        boards: [{ address: 'a.bso', bumpLimit: 300 }],
+        boards: [{ publicKey: '12D3KooWabso', bumpLimit: 300 }],
       }
 
       const manager = await startBoardManagers(dir, config)
       expect(manager.boardManagers.size).toBe(1)
 
       // Update board config file with changed bumpLimit
-      writeBoardConfig(dir, { address: 'a.bso', bumpLimit: 500 })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 500 })
 
       await waitForReload(() => {
         expect(stopA).toHaveBeenCalledOnce()
         expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
         expect(manager.boardManagers.size).toBe(1)
-        expect(manager.boardManagers.has('a.bso')).toBe(true)
+        expect(manager.boardManagers.has('12D3KooWabso')).toBe(true)
       })
 
       await manager.stop()
@@ -267,10 +267,10 @@ describe('startBoardManagers', () => {
 
       const dir = tmpDir()
       writeGlobalConfig(dir, { userAgent: 'old-agent:1.0' })
-      writeBoardConfig(dir, { address: 'a.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
       const config: MultiBoardConfig = {
         userAgent: 'old-agent:1.0',
-        boards: [{ address: 'a.bso' }],
+        boards: [{ publicKey: '12D3KooWabso' }],
       }
 
       const manager = await startBoardManagers(dir, config)
@@ -294,22 +294,22 @@ describe('startBoardManagers', () => {
         .mockRejectedValueOnce(new Error('restart failed'))
 
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'a.bso', bumpLimit: 300 })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
       const config: MultiBoardConfig = {
-        boards: [{ address: 'a.bso', bumpLimit: 300 }],
+        boards: [{ publicKey: '12D3KooWabso', bumpLimit: 300 }],
       }
 
       const manager = await startBoardManagers(dir, config)
       expect(manager.boardManagers.size).toBe(1)
 
       // Update board config file with changed bumpLimit
-      writeBoardConfig(dir, { address: 'a.bso', bumpLimit: 500 })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 500 })
 
       await waitForReload(() => {
         expect(stopA).toHaveBeenCalledOnce()
-        expect(manager.boardManagers.has('a.bso')).toBe(false)
+        expect(manager.boardManagers.has('12D3KooWabso')).toBe(false)
         expect(manager.errors.size).toBe(1)
-        expect(manager.errors.get('a.bso')?.message).toBe('restart failed')
+        expect(manager.errors.get('12D3KooWabso')?.message).toBe('restart failed')
       })
 
       await manager.stop()
@@ -330,11 +330,11 @@ describe('startBoardManagers', () => {
       const manager = await startBoardManagers(dir, { boards: [] })
       expect(manager.boardManagers.size).toBe(0)
 
-      saveBoardConfig(dir, { address: 'new.bso' })
+      saveBoardConfig(dir, { publicKey: '12D3KooWnewbso' })
 
       await waitForReload(() => {
         expect(manager.boardManagers.size).toBe(1)
-        expect(manager.boardManagers.has('new.bso')).toBe(true)
+        expect(manager.boardManagers.has('12D3KooWnewbso')).toBe(true)
       })
 
       await manager.stop()
@@ -348,22 +348,22 @@ describe('startBoardManagers', () => {
         .mockResolvedValueOnce({ stop: stopB })
 
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'a.bso' })
-      writeBoardConfig(dir, { address: 'b.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
       const config: MultiBoardConfig = {
-        boards: [{ address: 'a.bso' }, { address: 'b.bso' }],
+        boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }],
       }
 
       const manager = await startBoardManagers(dir, config)
       expect(manager.boardManagers.size).toBe(2)
 
       // Remove board config directory
-      rmSync(join(dir, 'boards', 'b.bso'), { recursive: true })
+      rmSync(join(dir, 'boards', '12D3KooWbbso'), { recursive: true })
 
       await waitForReload(() => {
         expect(manager.boardManagers.size).toBe(1)
-        expect(manager.boardManagers.has('a.bso')).toBe(true)
-        expect(manager.boardManagers.has('b.bso')).toBe(false)
+        expect(manager.boardManagers.has('12D3KooWabso')).toBe(true)
+        expect(manager.boardManagers.has('12D3KooWbbso')).toBe(false)
         expect(stopB).toHaveBeenCalledOnce()
       })
 
@@ -391,14 +391,14 @@ describe('startBoardManagers', () => {
       const manager = await startBoardManagers(dir, { boards: [] })
 
       // First change starts a reload that blocks inside startBoardManager
-      writeBoardConfig(dir, { address: 'a.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
       await waitForReload(() => {
         expect(mockStartBoardManager).toHaveBeenCalledTimes(1)
       })
 
       // Second change arrives while that reload is still in progress; wait long
       // enough for its watcher event + debounce to fire into the reload window
-      writeBoardConfig(dir, { address: 'b.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
       await new Promise((r) => setTimeout(r, 1500))
       expect(mockStartBoardManager).toHaveBeenCalledTimes(1)
 
@@ -406,8 +406,8 @@ describe('startBoardManagers', () => {
 
       await waitForReload(() => {
         expect(manager.boardManagers.size).toBe(2)
-        expect(manager.boardManagers.has('a.bso')).toBe(true)
-        expect(manager.boardManagers.has('b.bso')).toBe(true)
+        expect(manager.boardManagers.has('12D3KooWabso')).toBe(true)
+        expect(manager.boardManagers.has('12D3KooWbbso')).toBe(true)
       })
 
       await manager.stop()
@@ -423,10 +423,10 @@ describe('startBoardManagers', () => {
         .mockResolvedValueOnce({ stop: stopB })
 
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'a.bso' })
-      writeBoardConfig(dir, { address: 'b.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
       const config: MultiBoardConfig = {
-        boards: [{ address: 'a.bso' }, { address: 'b.bso' }],
+        boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }],
       }
 
       const manager = await startBoardManagers(dir, config)
@@ -444,10 +444,10 @@ describe('startBoardManagers', () => {
         .mockResolvedValueOnce({ stop: stopB })
 
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'a.bso' })
-      writeBoardConfig(dir, { address: 'b.bso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
       const config: MultiBoardConfig = {
-        boards: [{ address: 'a.bso' }, { address: 'b.bso' }],
+        boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }],
       }
 
       const manager = await startBoardManagers(dir, config)
@@ -459,88 +459,67 @@ describe('startBoardManagers', () => {
     })
   })
 
-  describe('address change', () => {
-    it('updates map keys when onAddressChange is called', async () => {
-      const stopA = makeStopFn()
-      mockStartBoardManager.mockResolvedValueOnce({ stop: stopA })
+  describe('board directories that fail to load', () => {
+    // A board's directory is named after its community's public key and its config names the
+    // same key. One that does not load must not take the other boards down.
+    it('starts the other boards when one directory names another key', async () => {
+      mockStartBoardManager.mockResolvedValue({ stop: makeStopFn() })
 
       const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'old.bso' })
-      const config: MultiBoardConfig = {
-        boards: [{ address: 'old.bso' }],
-      }
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      mkdirSync(join(dir, 'boards', '12D3KooWcopied'), { recursive: true })
+      writeFileSync(join(dir, 'boards', '12D3KooWcopied', 'config.json'), JSON.stringify({ publicKey: '12D3KooWabso' }))
 
-      const manager = await startBoardManagers(dir, config)
-      expect(manager.boardManagers.has('old.bso')).toBe(true)
+      const manager = await startBoardManagers(dir, loadConfig(dir))
 
-      // Extract the onAddressChange callback from the startBoardManager call
-      const opts = mockStartBoardManager.mock.calls[0][0] as BoardManagerOptions
-      expect(opts.onAddressChange).toBeDefined()
-
-      // Simulate address change callback
-      opts.onAddressChange!('old.bso', 'new.bso')
-
-      // Map key should be updated
-      expect(manager.boardManagers.has('old.bso')).toBe(false)
-      expect(manager.boardManagers.has('new.bso')).toBe(true)
-
-      await manager.stop()
-    })
-
-    it('renames config file on disk when onAddressChange is called', async () => {
-      const stopA = makeStopFn()
-      mockStartBoardManager.mockResolvedValueOnce({ stop: stopA })
-
-      const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'hash123', bumpLimit: 500 })
-      const config: MultiBoardConfig = {
-        boards: [{ address: 'hash123', bumpLimit: 500 }],
-      }
-
-      const manager = await startBoardManagers(dir, config)
-
-      // Extract and call onAddressChange
-      const opts = mockStartBoardManager.mock.calls[0][0] as BoardManagerOptions
-      opts.onAddressChange!('hash123', 'named.bso')
-
-      // Old config should be gone, new one should exist with updated address
-      expect(existsSync(join(dir, 'boards', 'hash123'))).toBe(false)
-      expect(existsSync(join(dir, 'boards', 'named.bso', 'config.json'))).toBe(true)
-
-      const newConfig = JSON.parse(readFileSync(join(dir, 'boards', 'named.bso', 'config.json'), 'utf-8'))
-      expect(newConfig.address).toBe('named.bso')
-      expect(newConfig.bumpLimit).toBe(500)
-
-      await manager.stop()
-    })
-
-    it('hot-reload does not cause spurious restart after rename', async () => {
-      const stopA = makeStopFn()
-      mockStartBoardManager.mockResolvedValueOnce({ stop: stopA })
-
-      const dir = tmpDir()
-      writeBoardConfig(dir, { address: 'hash456' })
-      const config: MultiBoardConfig = {
-        boards: [{ address: 'hash456' }],
-      }
-
-      const manager = await startBoardManagers(dir, config)
-
-      // Extract and call onAddressChange — this updates currentConfig in-place
-      // AND renames the config file, which triggers the fs watcher
-      const opts = mockStartBoardManager.mock.calls[0][0] as BoardManagerOptions
-      opts.onAddressChange!('hash456', 'renamed.bso')
-
-      // Wait for the watcher debounce to fire (200ms) + processing time
-      await new Promise((r) => setTimeout(r, 500))
-
-      // startBoardManager should only have been called once (initial start)
-      // — NOT a second time from the hot-reload detecting a "change"
+      expect([...manager.boardManagers.keys()]).toEqual(['12D3KooWabso'])
+      expect(manager.errors.get('12D3KooWcopied')?.message).toContain(
+        'directory name "12D3KooWcopied" does not match publicKey "12D3KooWabso"',
+      )
       expect(mockStartBoardManager).toHaveBeenCalledTimes(1)
 
-      // The manager should still be running under the new key
-      expect(manager.boardManagers.has('renamed.bso')).toBe(true)
+      await manager.stop()
+    })
+
+    it('reports a config from before the boards/<publicKey>/ layout instead of converting it', async () => {
+      mockStartBoardManager.mockResolvedValue({ stop: makeStopFn() })
+
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      mkdirSync(join(dir, 'boards', 'legacy.bso'), { recursive: true })
+      writeFileSync(join(dir, 'boards', 'legacy.bso', 'config.json'), JSON.stringify({ address: 'legacy.bso' }))
+
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      expect([...manager.boardManagers.keys()]).toEqual(['12D3KooWabso'])
+      expect(manager.errors.get('legacy.bso')?.message).toContain('"address" is no longer supported')
+      expect(existsSync(join(dir, 'boards', 'legacy.bso', 'config.json'))).toBe(true)
+
+      await manager.stop()
+    })
+
+    it('keeps a running board running when its config becomes unreadable, and clears the error once fixed', async () => {
+      const stopA = makeStopFn()
+      mockStartBoardManager.mockResolvedValue({ stop: stopA })
+
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      writeFileSync(join(dir, 'boards', '12D3KooWabso', 'config.json'), '{ not json')
+      // Long enough for the watcher debounce and a periodic reconcile to have seen the bad file
+      await new Promise((r) => setTimeout(r, 2500))
+
       expect(stopA).not.toHaveBeenCalled()
+      expect(manager.boardManagers.has('12D3KooWabso')).toBe(true)
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(1)
+
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 400 })
+      await vi.waitFor(() => {
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
+      }, { timeout: 30_000 })
+      expect((mockStartBoardManager.mock.calls[1][0] as BoardManagerOptions).bumpLimit).toBe(400)
+      expect(manager.errors.size).toBe(0)
 
       await manager.stop()
     })

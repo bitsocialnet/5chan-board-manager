@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { saveBoardConfig, saveGlobalConfig } from '../config-manager.js'
@@ -8,6 +8,12 @@ vi.mock('../board-managers.js', () => ({
   startBoardManagers: vi.fn(),
 }))
 
+vi.mock('../pkc-rpc.js', () => ({
+  connectToPkcRpc: vi.fn(),
+}))
+
+import { connectToPkcRpc } from '../pkc-rpc.js'
+import type { PKCInstance } from '../types.js'
 import { startBoardManagers } from '../board-managers.js'
 import type { BoardManagers } from '../board-managers.js'
 import Start from './start.js'
@@ -18,7 +24,7 @@ function makeTmpDir(): string {
   return mkdtempSync(join(tmpdir(), 'start-test-'))
 }
 
-function writeBoardConfig(dir: string, board: { address: string;[key: string]: unknown }): void {
+function writeBoardConfig(dir: string, board: { publicKey: string;[key: string]: unknown }): void {
   saveBoardConfig(dir, board as Parameters<typeof saveBoardConfig>[1])
 }
 
@@ -150,30 +156,30 @@ describe('start command', () => {
 
   it('starts board managers with correct config', async () => {
     const manager = makeMockManager({
-      boardManagers: new Map([['a.bso', { stop: vi.fn() }]]),
+      boardManagers: new Map([['12D3KooWabso', { stop: vi.fn() }]]),
     })
     mockStartManager.mockResolvedValue(manager)
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'a.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
 
     await runCommand([], dir)
 
     expect(mockStartManager).toHaveBeenCalledOnce()
     const [configDir, config] = mockStartManager.mock.calls[0]
     expect(configDir).toBe(dir)
-    expect(config.boards[0].address).toBe('a.bso')
+    expect(config.boards[0].publicKey).toBe('12D3KooWabso')
   })
 
   it('uses custom config dir when --config-dir flag provided', async () => {
     const manager = makeMockManager({
-      boardManagers: new Map([['a.bso', { stop: vi.fn() }]]),
+      boardManagers: new Map([['12D3KooWabso', { stop: vi.fn() }]]),
     })
     mockStartManager.mockResolvedValue(manager)
 
     const dir = tmpDir()
     const customDir = join(dir, 'custom')
-    writeBoardConfig(customDir, { address: 'a.bso' })
+    writeBoardConfig(customDir, { publicKey: '12D3KooWabso' })
 
     await runCommand(['--config-dir', customDir], dir)
 
@@ -183,12 +189,12 @@ describe('start command', () => {
 
   it('prints startup summary', async () => {
     const manager = makeMockManager({
-      boardManagers: new Map([['a.bso', { stop: vi.fn() }]]),
+      boardManagers: new Map([['12D3KooWabso', { stop: vi.fn() }]]),
     })
     mockStartManager.mockResolvedValue(manager)
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'a.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
 
     const { stdout } = await runCommand([], dir)
     expect(stdout).toContain('Starting board managers for 1 board(s)')
@@ -204,7 +210,7 @@ describe('start command', () => {
     )
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'a.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
 
     await expect(runCommand([], dir)).rejects.toThrow(
       'All 1 board(s) failed to start',
@@ -213,18 +219,53 @@ describe('start command', () => {
 
   it('reports failed boards in startup summary', async () => {
     const manager = makeMockManager({
-      boardManagers: new Map([['a.bso', { stop: vi.fn() }]]),
-      errors: new Map([['b.bso', new Error('connection refused')]]),
+      boardManagers: new Map([['12D3KooWabso', { stop: vi.fn() }]]),
+      errors: new Map([['12D3KooWbbso', new Error('connection refused')]]),
     })
     mockStartManager.mockResolvedValue(manager)
 
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'a.bso' })
-    writeBoardConfig(dir, { address: 'b.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
 
     const { stdout, stderr } = await runCommand([], dir)
     expect(stdout).toContain('1 failed')
-    expect(stderr).toContain('FAILED: b.bso')
+    expect(stderr).toContain('FAILED: 12D3KooWbbso')
     expect(stderr).toContain('connection refused')
+  })
+
+  describe('config directory from before the boards/<publicKey>/ layout', () => {
+    function writeLegacyBoard(dir: string, address: string): void {
+      mkdirSync(join(dir, 'boards', address), { recursive: true })
+      writeFileSync(join(dir, 'boards', address, 'config.json'), JSON.stringify({ address, bumpLimit: 500 }))
+    }
+
+    it('moves the boards before starting them', async () => {
+      mockStartManager.mockResolvedValue(makeMockManager())
+      vi.mocked(connectToPkcRpc).mockResolvedValue({
+        communities: [{ name: 'biz.bso', publicKey: '12D3KooWBizKey', address: 'biz.bso', started: true }],
+        destroy: vi.fn().mockResolvedValue(undefined),
+      } as unknown as PKCInstance)
+
+      const dir = tmpDir()
+      writeLegacyBoard(dir, 'biz.bso')
+
+      const { stdout } = await runCommand([], dir)
+
+      expect(stdout).toContain('Moved board biz.bso to boards/12D3KooWBizKey/')
+      expect(mockStartManager.mock.calls[0][1].boards).toEqual([{ publicKey: '12D3KooWBizKey', bumpLimit: 500 }])
+    })
+
+    it('does not start, and leaves the directory as it was, when the RPC node is unreachable', async () => {
+      vi.mocked(connectToPkcRpc).mockRejectedValue(new Error('RPC startup timed out after 30 seconds'))
+
+      const dir = tmpDir()
+      writeLegacyBoard(dir, 'biz.bso')
+
+      await expect(runCommand([], dir)).rejects.toThrow('nothing was changed')
+
+      expect(mockStartManager).not.toHaveBeenCalled()
+      expect(existsSync(join(dir, 'boards', 'biz.bso', 'config.json'))).toBe(true)
+    })
   })
 })

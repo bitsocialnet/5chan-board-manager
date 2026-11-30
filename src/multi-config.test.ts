@@ -15,8 +15,8 @@ function writeGlobalConfig(dir: string, config: unknown): void {
 }
 
 function writeBoardConfig(dir: string, board: unknown): void {
-  const b = board as { address: string }
-  const boardDir = join(dir, 'boards', b.address)
+  const b = board as { publicKey: string }
+  const boardDir = join(dir, 'boards', b.publicKey)
   mkdirSync(boardDir, { recursive: true })
   writeFileSync(join(boardDir, 'config.json'), JSON.stringify(board))
 }
@@ -39,10 +39,10 @@ describe('loadMultiConfig', () => {
 
   it('loads a minimal valid config', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'board.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWboardbso' })
     const config = loadMultiConfig(dir)
     expect(config.boards).toHaveLength(1)
-    expect(config.boards[0].address).toBe('board.bso')
+    expect(config.boards[0].publicKey).toBe('12D3KooWboardbso')
     expect(config.rpcUrl).toBeUndefined()
     expect(config.defaults).toBeUndefined()
   })
@@ -53,14 +53,14 @@ describe('loadMultiConfig', () => {
       rpcUrl: 'ws://custom:9138',
       defaults: { perPage: 20, pages: 5, bumpLimit: 400, archivePurgeSeconds: 86400 },
     })
-    writeBoardConfig(dir, { address: 'a.bso' })
-    writeBoardConfig(dir, { address: 'b.bso', bumpLimit: 600 })
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWbbso', bumpLimit: 600 })
 
     const config = loadMultiConfig(dir)
     expect(config.rpcUrl).toBe('ws://custom:9138')
     expect(config.defaults?.perPage).toBe(20)
     expect(config.boards).toHaveLength(2)
-    expect(config.boards.find((b) => b.address === 'b.bso')?.bumpLimit).toBe(600)
+    expect(config.boards.find((b) => b.publicKey === '12D3KooWbbso')?.bumpLimit).toBe(600)
   })
 
   it('throws when no board files exist', () => {
@@ -75,97 +75,97 @@ describe('loadMultiConfig', () => {
     expect(() => loadMultiConfig(dir)).toThrow('no board config files found')
   })
 
-  it('throws when a board has no address', () => {
+  it('throws when a board has no publicKey', () => {
     const dir = tmpDir()
     const boardDir = join(dir, 'boards', 'noaddress')
     mkdirSync(boardDir, { recursive: true })
     writeFileSync(join(boardDir, 'config.json'), JSON.stringify({ perPage: 10 }))
-    expect(() => loadMultiConfig(dir)).toThrow('address must be a non-empty string')
+    expect(() => loadMultiConfig(dir)).toThrow("publicKey must be the public key of the board's community")
   })
 
-  it('throws when a board has empty address', () => {
+  it('throws when a board has an empty publicKey', () => {
     const dir = tmpDir()
     const boardDir = join(dir, 'boards', 'some-dir')
     mkdirSync(boardDir, { recursive: true })
-    writeFileSync(join(boardDir, 'config.json'), JSON.stringify({ address: '  ' }))
-    expect(() => loadMultiConfig(dir)).toThrow('address must be a non-empty string')
+    writeFileSync(join(boardDir, 'config.json'), JSON.stringify({ publicKey: '  ' }))
+    expect(() => loadMultiConfig(dir)).toThrow("publicKey must be the public key of the board's community")
   })
 
   it('throws when a numeric field is not a positive integer', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', perPage: -1 })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', perPage: -1 })
     expect(() => loadMultiConfig(dir)).toThrow('perPage must be a positive integer')
   })
 
   it('throws when a numeric field is a float', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', pages: 1.5 })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', pages: 1.5 })
     expect(() => loadMultiConfig(dir)).toThrow('pages must be a positive integer')
   })
 
   it('throws when a numeric field is zero', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', bumpLimit: 0 })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', bumpLimit: 0 })
     expect(() => loadMultiConfig(dir)).toThrow('bumpLimit must be a positive integer')
   })
 
   it('throws when a numeric field is a string', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', archivePurgeSeconds: '100' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', archivePurgeSeconds: '100' })
     expect(() => loadMultiConfig(dir)).toThrow('archivePurgeSeconds must be a positive integer')
   })
 
   it('throws when defaults has invalid numeric field', () => {
     const dir = tmpDir()
     writeGlobalConfig(dir, { defaults: { perPage: -5 } })
-    writeBoardConfig(dir, { address: 'x.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso' })
     expect(() => loadMultiConfig(dir)).toThrow('perPage must be a positive integer')
   })
 
   it('throws when rpcUrl is not a string', () => {
     const dir = tmpDir()
     writeGlobalConfig(dir, { rpcUrl: 123 })
-    writeBoardConfig(dir, { address: 'x.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso' })
     expect(() => loadMultiConfig(dir)).toThrow('"rpcUrl" must be a string')
   })
 
   it('throws when defaults is not an object', () => {
     const dir = tmpDir()
     writeGlobalConfig(dir, { defaults: 'bad' })
-    writeBoardConfig(dir, { address: 'x.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso' })
     expect(() => loadMultiConfig(dir)).toThrow('"defaults" must be an object')
   })
 
   it('loads config with moderationReasons in defaults', () => {
     const dir = tmpDir()
     writeGlobalConfig(dir, { defaults: { moderationReasons: { archiveCapacity: 'custom' } } })
-    writeBoardConfig(dir, { address: 'x.bso' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso' })
     const config = loadMultiConfig(dir)
     expect(config.defaults?.moderationReasons?.archiveCapacity).toBe('custom')
   })
 
   it('loads config with moderationReasons on a board', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', moderationReasons: { purgeDeleted: 'board reason' } })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', moderationReasons: { purgeDeleted: 'board reason' } })
     const config = loadMultiConfig(dir)
     expect(config.boards[0].moderationReasons?.purgeDeleted).toBe('board reason')
   })
 
   it('rejects non-object moderationReasons', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', moderationReasons: 'bad' })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', moderationReasons: 'bad' })
     expect(() => loadMultiConfig(dir)).toThrow('moderationReasons must be an object')
   })
 
   it('rejects unknown keys in moderationReasons', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', moderationReasons: { unknownKey: 'val' } })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', moderationReasons: { unknownKey: 'val' } })
     expect(() => loadMultiConfig(dir)).toThrow('moderationReasons has unknown key "unknownKey"')
   })
 
   it('rejects non-string values in moderationReasons', () => {
     const dir = tmpDir()
-    writeBoardConfig(dir, { address: 'x.bso', moderationReasons: { archiveCapacity: 123 } })
+    writeBoardConfig(dir, { publicKey: '12D3KooWxbso', moderationReasons: { archiveCapacity: 123 } })
     expect(() => loadMultiConfig(dir)).toThrow('moderationReasons.archiveCapacity must be a string')
   })
 })
@@ -183,7 +183,7 @@ describe('resolveBoardManagerOptions', () => {
 
   it('uses config rpcUrl over env var and default', () => {
     process.env.PKC_RPC_WS_URL = 'ws://env:9138'
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = {
       rpcUrl: 'ws://config:9138',
       boards: [board],
@@ -194,7 +194,7 @@ describe('resolveBoardManagerOptions', () => {
 
   it('falls back to env var when rpcUrl not in config', () => {
     process.env.PKC_RPC_WS_URL = 'ws://env:9138'
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = { boards: [board] }
     const opts = resolveBoardManagerOptions(board, config, '/test/config')
     expect(opts.pkcRpcUrl).toBe('ws://env:9138')
@@ -202,14 +202,14 @@ describe('resolveBoardManagerOptions', () => {
 
   it('falls back to default when neither config nor env var set', () => {
     delete process.env.PKC_RPC_WS_URL
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = { boards: [board] }
     const opts = resolveBoardManagerOptions(board, config, '/test/config')
     expect(opts.pkcRpcUrl).toBe('ws://localhost:9138')
   })
 
   it('per-board values override defaults', () => {
-    const board: BoardConfig = { address: 'a.bso', bumpLimit: 500, perPage: 30 }
+    const board: BoardConfig = { publicKey: '12D3KooWabso', bumpLimit: 500, perPage: 30 }
     const config: MultiBoardConfig = {
       defaults: { bumpLimit: 300, perPage: 15, pages: 5 },
       boards: [board],
@@ -221,33 +221,33 @@ describe('resolveBoardManagerOptions', () => {
   })
 
   it('leaves unset fields as undefined so startArchiver uses its own defaults', () => {
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = { boards: [board] }
     const opts = resolveBoardManagerOptions(board, config, '/test/config')
     expect(opts.perPage).toBeUndefined()
     expect(opts.pages).toBeUndefined()
     expect(opts.bumpLimit).toBeUndefined()
     expect(opts.archivePurgeSeconds).toBeUndefined()
-    expect(opts.boardDir).toBe(join('/test/config', 'boards', 'a.bso'))
+    expect(opts.boardDir).toBe(join('/test/config', 'boards', '12D3KooWabso'))
   })
 
   it('computes boardDir from configDir and board address', () => {
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = { boards: [board] }
     const opts = resolveBoardManagerOptions(board, config, '/test/config')
-    expect(opts.boardDir).toBe(join('/test/config', 'boards', 'a.bso'))
+    expect(opts.boardDir).toBe(join('/test/config', 'boards', '12D3KooWabso'))
   })
 
-  it('sets communityAddress from board address', () => {
-    const board: BoardConfig = { address: 'my-board.bso' }
+  it('sets communityPublicKey from the board publicKey', () => {
+    const board: BoardConfig = { publicKey: '12D3KooWmyboardbso' }
     const config: MultiBoardConfig = { boards: [board] }
     const opts = resolveBoardManagerOptions(board, config, '/test/config')
-    expect(opts.communityAddress).toBe('my-board.bso')
+    expect(opts.communityPublicKey).toBe('12D3KooWmyboardbso')
   })
 
   it('merges moderationReasons per-field: board overrides default', () => {
     const board: BoardConfig = {
-      address: 'a.bso',
+      publicKey: '12D3KooWabso',
       moderationReasons: { archiveCapacity: 'board override' },
     }
     const config: MultiBoardConfig = {
@@ -266,7 +266,7 @@ describe('resolveBoardManagerOptions', () => {
 
   it('merges the no-archive moderation reasons per-field', () => {
     const board: BoardConfig = {
-      address: 'a.bso',
+      publicKey: '12D3KooWabso',
       moderationReasons: { lockBumpLimit: 'board lock' },
     }
     const config: MultiBoardConfig = {
@@ -284,14 +284,14 @@ describe('resolveBoardManagerOptions', () => {
   })
 
   it('returns undefined moderationReasons when neither board nor defaults set it', () => {
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = { boards: [board] }
     const opts = resolveBoardManagerOptions(board, config, '/test/config')
     expect(opts.moderationReasons).toBeUndefined()
   })
 
   it('passes userAgent from config', () => {
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = {
       userAgent: 'custom-agent:2.0',
       boards: [board],
@@ -301,7 +301,7 @@ describe('resolveBoardManagerOptions', () => {
   })
 
   it('leaves userAgent undefined when not set in config', () => {
-    const board: BoardConfig = { address: 'a.bso' }
+    const board: BoardConfig = { publicKey: '12D3KooWabso' }
     const config: MultiBoardConfig = { boards: [board] }
     const opts = resolveBoardManagerOptions(board, config, '/test/config')
     expect(opts.userAgent).toBeUndefined()
