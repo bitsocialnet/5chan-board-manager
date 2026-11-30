@@ -60,6 +60,17 @@ uncaught errors still reach the terminal.`
       stdoutWrite(`Daemon log file: ${logFilePath}\n`)
     }
 
+    // Also needed after a failed start or stop: the lines saying why are the last ones written,
+    // and neither process.exit() nor the error thrown out of run() waits for the stream.
+    let logFileFlushed: Promise<void> | undefined
+    const flushLogFile = (): Promise<void> => {
+      logFileFlushed ??= new Promise<void>((resolve) => {
+        if (logFile) logFile.end(() => resolve())
+        else resolve()
+      })
+      return logFileFlushed
+    }
+
     let managerPromise: Promise<BoardManagers> | undefined
     let shuttingDown = false
     let exitCode = 0
@@ -75,9 +86,11 @@ uncaught errors still reach the terminal.`
       try {
         const manager = await managerPromise
         await manager?.stop()
-        if (logFile) await new Promise<void>((resolve) => logFile!.end(() => resolve()))
       } catch {
         exitCode = 1
+      }
+      try {
+        await flushLogFile()
       } finally {
         clearTimeout(deadline)
         process.exit(exitCode)
@@ -139,6 +152,7 @@ uncaught errors still reach the terminal.`
         stdoutWrite(`Full log: ${logFilePath}\n`)
         stdoutWrite(`Or run: 5chan logs\n`)
       }
+      await flushLogFile()
       throw err
     }
   }
