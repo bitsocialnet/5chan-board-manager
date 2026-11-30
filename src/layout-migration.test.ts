@@ -239,4 +239,29 @@ describe('migrateBoardLayoutIfNeeded', () => {
     await expect(migrateBoardLayoutIfNeeded(configDir, RPC_URL)).rejects.toThrow('nothing was changed: cannot read board config')
     expect(snapshot(configDir)).toEqual(before)
   })
+
+  // The key becomes the directory name, so one that is not a key must never reach rename()
+  it('changes nothing when a hand-written config names something that is not a public key', async () => {
+    writeLegacyBoard(configDir, 'biz.bso')
+    mkdirSync(join(configDir, 'boards', 'typo'), { recursive: true })
+    writeFileSync(join(configDir, 'boards', 'typo', 'config.json'), JSON.stringify({ publicKey: '../../escaped' }))
+    const before = snapshot(configDir)
+    rpcNode({ hosted: [{ name: 'biz.bso', publicKey: BIZ_KEY }] })
+
+    await expect(migrateBoardLayoutIfNeeded(configDir, RPC_URL)).rejects.toThrow(
+      'nothing was changed: "../../escaped" (boards/typo/) is not a community public key',
+    )
+    expect(snapshot(configDir)).toEqual(before)
+    expect(existsSync(layoutMarkerPath(configDir))).toBe(false)
+    expect(existsSync(join(configDir, '..', 'escaped'))).toBe(false)
+  })
+
+  it('changes nothing when a name resolves to something that is not a public key', async () => {
+    writeLegacyBoard(configDir, 'remote.bso')
+    const before = snapshot(configDir)
+    rpcNode({ remote: { 'remote.bso': '../escaped' } })
+
+    await expect(migrateBoardLayoutIfNeeded(configDir, RPC_URL)).rejects.toThrow('is not a community public key')
+    expect(snapshot(configDir)).toEqual(before)
+  })
 })

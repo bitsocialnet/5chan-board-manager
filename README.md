@@ -72,7 +72,7 @@ Config and state are stored per-board under `~/.config/5chan/`, managed via `5ch
 - **The public key is the board's identity.** It does not change when the board is renamed, so nothing on disk moves when a board gets a name (`random.bso`) or a new one.
 - **The name is not stored.** bitsocial-cli owns it, and 5chan reads it from there whenever it shows or logs a board. `5chan board add/edit/remove` take a name or a public key, and `5chan board list` prints both.
 - **bitsocial-cli must be running** for every `5chan board` command and for `5chan start`. They fail with an error when the RPC node is unreachable.
-- **`publicKey` must match the directory name.** A directory whose `config.json` names another key, or does not load, is reported (`cannot load board directory ...` in the log, `FAILED:` on start, a warning in `5chan board list`) and skipped. The other boards run normally.
+- **`publicKey` must match the directory name.** A directory whose `config.json` names another key, or does not load, is reported (`cannot load board directory ...` in the log, `FAILED:` on start, a warning in `5chan board list`) and skipped. The other boards run normally. `5chan board remove <directory name>` deletes such a directory.
 - 5chan only writes a board's `config.json` from a `5chan board` command. The running daemon never changes it.
 
 **global.json** (optional):
@@ -802,7 +802,7 @@ State is stored as `state.json` inside each board's directory (`boards/{publicKe
 }
 ```
 
-- **`signers`**: maps board address → mod signer private key (auto-created if missing)
+- **`signers`**: maps the board's public key → mod signer private key (auto-created if missing)
 - **`archivedThreads`**: maps comment CID → archive metadata (entries removed on purge)
 - State writes use atomic temp-then-rename to prevent corruption
 - Loaded on startup, written on archive, entries removed on purge

@@ -498,9 +498,12 @@ describe('startBoardManagers', () => {
       await manager.stop()
     })
 
-    it('keeps a running board running when its config becomes unreadable, and clears the error once fixed', async () => {
+    it('keeps a running board running when its config becomes unreadable, and restarts it once when fixed', async () => {
       const stopA = makeStopFn()
-      mockStartBoardManager.mockResolvedValue({ stop: stopA })
+      const stopFixed = makeStopFn()
+      mockStartBoardManager
+        .mockResolvedValueOnce({ stop: stopA })
+        .mockResolvedValueOnce({ stop: stopFixed })
 
       const dir = tmpDir()
       writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
@@ -520,6 +523,51 @@ describe('startBoardManagers', () => {
       }, { timeout: 30_000 })
       expect((mockStartBoardManager.mock.calls[1][0] as BoardManagerOptions).bumpLimit).toBe(400)
       expect(manager.errors.size).toBe(0)
+      // The fixed config is a change to a running board: the manager holding the board's lock is
+      // stopped before the new one starts, not left running beside it.
+      expect(stopA).toHaveBeenCalledOnce()
+      expect(vi.mocked(stopA).mock.invocationCallOrder[0]).toBeLessThan(mockStartBoardManager.mock.invocationCallOrder[1]!)
+      expect(stopFixed).not.toHaveBeenCalled()
+
+      await manager.stop()
+    })
+
+    it('does not restart a board whose config is fixed back to what it was running with', async () => {
+      const stopA = makeStopFn()
+      mockStartBoardManager.mockResolvedValue({ stop: stopA })
+
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      writeFileSync(join(dir, 'boards', '12D3KooWabso', 'config.json'), '{ not json')
+      await new Promise((r) => setTimeout(r, 2500))
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
+      await new Promise((r) => setTimeout(r, 2500))
+
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(1)
+      expect(stopA).not.toHaveBeenCalled()
+
+      await manager.stop()
+    })
+
+    it('stops a running board whose unreadable directory is then deleted', async () => {
+      const stopA = makeStopFn()
+      mockStartBoardManager.mockResolvedValue({ stop: stopA })
+
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      writeFileSync(join(dir, 'boards', '12D3KooWabso', 'config.json'), '{ not json')
+      await new Promise((r) => setTimeout(r, 2500))
+      expect(stopA).not.toHaveBeenCalled()
+
+      rmSync(join(dir, 'boards', '12D3KooWabso'), { recursive: true })
+      await waitForReload(() => {
+        expect(stopA).toHaveBeenCalledOnce()
+      })
+      expect(manager.boardManagers.size).toBe(0)
 
       await manager.stop()
     })

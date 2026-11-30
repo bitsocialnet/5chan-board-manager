@@ -126,6 +126,11 @@ export async function migrateBoardLayoutIfNeeded(configDir: string, rpcUrl: stri
 
   const byKey = new Map<string, string>()
   for (const board of planned) {
+    // The key becomes a directory name: one read from a hand-written config, or returned for a
+    // name, must not be able to move a board outside boards/ ("../somewhere").
+    if (!looksLikePublicKey(board.publicKey)) {
+      throw new Error(`Could not move the config directory to the boards/<publicKey>/ layout, nothing was changed: "${board.publicKey}" (boards/${board.dirName}/) is not a community public key`)
+    }
     const other = byKey.get(board.publicKey)
     if (other !== undefined) {
       throw new Error(`Could not move the config directory to the boards/<publicKey>/ layout, nothing was changed: boards/${other}/ and boards/${board.dirName}/ are the same community (${board.publicKey}). Remove one of them, then start again`)

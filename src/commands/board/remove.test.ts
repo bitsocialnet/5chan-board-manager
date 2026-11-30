@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, mkdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, mkdirSync, existsSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { saveBoardConfig, loadConfig } from '../../config-manager.js'
@@ -144,5 +144,24 @@ describe('board remove command', () => {
 
     await expect(runCommand(['12D3KooWabso'], dir)).rejects.toThrow('Cannot reach the PKC RPC node, bitsocial-cli must be running')
     expect(loadConfig(dir).boards).toHaveLength(1)
+  })
+
+  it('removes a board directory that does not load, by its directory name, without asking the RPC node', async () => {
+    const dir = tmpDir()
+    writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+    mkdirSync(join(dir, 'boards', 'legacy.bso'), { recursive: true })
+    writeFileSync(join(dir, 'boards', 'legacy.bso', 'config.json'), JSON.stringify({ address: 'legacy.bso' }))
+    mkdirSync(join(dir, 'boards', '12D3KooWbroken'), { recursive: true })
+    writeFileSync(join(dir, 'boards', '12D3KooWbroken', 'config.json'), '{ not json')
+    // A directory already in the boards/<publicKey>/ layout: these are left for the operator
+    writeFileSync(join(dir, '.layout-version'), '2\n')
+    rpcIsDown()
+
+    await runCommand(['legacy.bso'], dir)
+    await runCommand(['12D3KooWbroken'], dir)
+
+    expect(existsSync(join(dir, 'boards', 'legacy.bso'))).toBe(false)
+    expect(existsSync(join(dir, 'boards', '12D3KooWbroken'))).toBe(false)
+    expect(loadConfig(dir)).toEqual({ boards: [{ publicKey: '12D3KooWabso' }] })
   })
 })

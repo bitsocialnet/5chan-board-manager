@@ -114,7 +114,16 @@ export async function startBoardManagers(
     }
 
     reportInvalidBoards(newConfig.invalidBoards)
-    const { added, removed, changed } = diffConfigsWithGlobal(currentConfig, newConfig)
+    // A running board whose config has become unreadable (a hand edit gone wrong) keeps running on
+    // the config it started with, and stays in the stored config under it. Otherwise fixing the
+    // file would look like a new board and start a second manager beside the one still holding
+    // the lock, and deleting the directory would never stop it.
+    const unreadable = new Set((newConfig.invalidBoards ?? []).map((entry) => entry.dirName))
+    const keptRunning = currentConfig.boards.filter((board) => unreadable.has(board.publicKey))
+    if (keptRunning.length > 0) {
+      newConfig = { ...newConfig, boards: [...newConfig.boards, ...keptRunning] }
+    }
+    const { added, removed, changed } = diffConfigsWithGlobal(currentConfig, newConfig, keptRunning)
 
     if (added.length === 0 && removed.length === 0 && changed.length === 0) {
       currentConfig = newConfig
@@ -283,17 +292,15 @@ export async function startBoardManagers(
 function diffConfigsWithGlobal(
   oldConfig: MultiBoardConfig,
   newConfig: MultiBoardConfig,
+  /** Boards carried over unchanged because their config could not be read: never restarted. */
+  keptRunning: MultiBoardConfig['boards'] = [],
 ): { added: MultiBoardConfig['boards']; removed: string[]; changed: MultiBoardConfig['boards'] } {
   const oldKeys = new Set(oldConfig.boards.map((b) => b.publicKey))
   const newKeys = new Set(newConfig.boards.map((b) => b.publicKey))
   const oldByKey = new Map(oldConfig.boards.map((b) => [b.publicKey, b]))
-  // A running board whose config has become unreadable (a hand edit gone wrong) keeps running
-  // on the config it started with, as it did when one bad file failed the whole reload.
-  const unreadable = new Set((newConfig.invalidBoards ?? []).map((entry) => entry.dirName))
-
   const added = newConfig.boards.filter((b) => !oldKeys.has(b.publicKey))
   const removed = oldConfig.boards
-    .filter((b) => !newKeys.has(b.publicKey) && !unreadable.has(b.publicKey))
+    .filter((b) => !newKeys.has(b.publicKey))
     .map((b) => b.publicKey)
 
   // Check if global settings changed
@@ -306,6 +313,7 @@ function diffConfigsWithGlobal(
   for (const newBoard of newConfig.boards) {
     const oldBoard = oldByKey.get(newBoard.publicKey)
     if (!oldBoard) continue // added, not changed
+    if (keptRunning.includes(newBoard)) continue
 
     if (globalChanged) {
       // Global config changed — restart all existing boards
