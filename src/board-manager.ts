@@ -553,8 +553,8 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   // A rename (a board that gets a name through bitsocial-cli, or a new one) changes nothing on
   // disk: the board is stored under its public key. But pkc-js ties a loaded community to the
   // name it had when it was loaded and refuses every later record that claims another name, so
-  // the instance in hand goes silent. Load the community again, by key, when the RPC node
-  // reports the rename.
+  // the instance in hand goes silent, even though it was loaded by key (pkcprotocol/pkc-js#634).
+  // Load the community again, by key, when the RPC node reports the rename.
   const onCommunitiesChange = (): void => {
     const hostedAddress = hostedCommunityByPublicKey(pkc, communityPublicKey)?.address
     if (stopped || hostedAddress === undefined || hostedAddress === communityAddress) return
