@@ -81,9 +81,8 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   const communityPublicKey = options.communityPublicKey
   // What the board is called in log lines: the community's name when it has one, its public key
   // otherwise. The RPC node owns the name, so this follows it and is never written to the
-  // board's config. Moderations are addressed to the public key, not to this: a name has to
-  // resolve, and to be claimed by the community's latest record, before anything sent to it
-  // arrives, which is not the case right after a rename.
+  // board's config. Moderations are addressed to the public key, the board's identity, not to
+  // this (pkc-js accepts either, see e2e/moderation-addressing.e2e.test.ts).
   let communityAddress = communityPublicKey
 
   const moderationReasons: Required<Omit<ModerationReasons, DeprecatedModerationReason>> = {
@@ -562,6 +561,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     noteRename(hostedAddress)
     void withWorkLock(async () => {
       if (stopped) return
+      log(`loading community ${communityPublicKey} again as ${hostedAddress}: the one loaded before the rename receives no more updates`)
       const renamed = community
       renamed.removeListener('update', updateHandler)
       await renamed.stop?.().catch((err: unknown) => {
@@ -570,6 +570,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       community = await pkc.getCommunity({ publicKey: communityPublicKey })
       community.on('update', updateHandler)
       await community.update()
+      log(`community ${communityPublicKey} loaded again as ${hostedAddress}, moderation continues`)
     }).catch((err: unknown) => {
       log.error(`failed to follow the rename of ${communityPublicKey} to ${hostedAddress}, restart the board manager to resume moderating it: ${err}`)
     })

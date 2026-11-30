@@ -770,8 +770,17 @@ Logged via `pkc-logger` when creating signer or adding mod role.
 A board is stored under its community's public key, so renaming it in bitsocial-cli (from a key like `12D3KooW...` to `random.bso`, or from one name to another) changes nothing in the config directory:
 
 - The directory, `config.json`, `state.json`, the lock and the mod signer stay where they are. No restart is needed.
-- The running board manager logs `community <publicKey> is now addressed as <new name>`, loads the community again by its public key (pkc-js stops delivering updates to a community loaded under its previous name), and keeps moderating.
-- Moderations are addressed to the community's public key, never to its name, so they do not depend on the new name having resolved yet.
+- The running board manager loads the community again by its public key, because pkc-js stops delivering updates to a community loaded under its previous name, and keeps moderating. It logs each step:
+
+  ```
+  community <publicKey> is now addressed as <new name> (was <old name>)
+  loading community <publicKey> again as <new name>: the one loaded before the rename receives no more updates
+  community <publicKey> loaded again as <new name>, moderation continues
+  ```
+
+  If that fails it logs `failed to follow the rename of <publicKey> to <new name>, restart the board manager to resume moderating it: <error>`.
+- Moderations are addressed to the community's public key, not to its name.
+- Renaming a community hides the comments signed with its previous name (this is pkc-js behaviour), so its pages start again from the threads posted after the rename.
 
 A community's public key cannot be changed. To move a board to another community, `5chan board remove` it and `5chan board add` the other one: the new community gets its own mod signer.
 

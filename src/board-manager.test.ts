@@ -2159,6 +2159,61 @@ describe('board manager logic', () => {
       expect(renamedSub.stop).toHaveBeenCalledOnce()
     })
 
+    describe('what the log says about a rename', () => {
+      const debugModule = getPkcLoggerDebugModule()
+      let originalDebugLog: typeof debugModule.log
+      let lines: string[]
+
+      beforeEach(() => {
+        Logger.enable('bitsocial:5chan-board-manager*')
+        originalDebugLog = debugModule.log
+        lines = []
+        debugModule.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')) }
+      })
+
+      afterEach(() => {
+        debugModule.log = originalDebugLog
+        Logger.disable()
+      })
+
+      const indexOfLine = (text: string) => lines.findIndex((line) => line.includes(text))
+
+      it('logs the rename, that the community is loaded again, and that moderation continues', async () => {
+        const { boardManager, instance, setHostedCommunities } = await startKeyedBoard()
+        const renamedSub = communityWithThreads([], 'random.bso')
+        vi.mocked(instance.getCommunity).mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+        setHostedCommunities([named('random.bso')])
+        await vi.waitFor(() => {
+          expect(indexOfLine('moderation continues')).toBeGreaterThan(-1)
+        })
+        await boardManager.stop()
+
+        const renamed = indexOfLine(`community ${KEY} is now addressed as random.bso (was ${KEY})`)
+        const loading = indexOfLine(`loading community ${KEY} again as random.bso: the one loaded before the rename receives no more updates`)
+        const loaded = indexOfLine(`community ${KEY} loaded again as random.bso, moderation continues`)
+        expect(renamed).toBeGreaterThan(-1)
+        expect(loading).toBeGreaterThan(renamed)
+        expect(loaded).toBeGreaterThan(loading)
+      })
+
+      it('logs an error saying a restart is needed when the community cannot be loaded again', async () => {
+        const { boardManager, instance, setHostedCommunities } = await startKeyedBoard()
+        vi.mocked(instance.getCommunity).mockRejectedValue(new Error('community unavailable'))
+
+        setHostedCommunities([named('random.bso')])
+        await vi.waitFor(() => {
+          expect(indexOfLine('failed to follow the rename')).toBeGreaterThan(-1)
+        })
+        await boardManager.stop()
+
+        expect(lines[indexOfLine('failed to follow the rename')]).toContain(
+          `failed to follow the rename of ${KEY} to random.bso, restart the board manager to resume moderating it: Error: community unavailable`,
+        )
+        expect(indexOfLine('moderation continues')).toBe(-1)
+      })
+    })
+
     it('does not load the community again when other communities change', async () => {
       const { boardManager, instance, setHostedCommunities } = await startKeyedBoard()
 
