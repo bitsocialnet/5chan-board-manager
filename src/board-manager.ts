@@ -8,7 +8,7 @@ import { DEFAULT_BUMP_LIMIT } from './defaults.js'
 import { ACTIVE_PAGE_SORT_NAME, runsActivePageSort, withActivePageSortBumpLimit } from './page-sorts.js'
 import type { BoardManagerOptions, BoardManagerResult, BoardManagerState, Comment, DeprecatedModerationReason, FileLock, ModerationReasons, Community, Signer, ThreadComment, Page, PKCInstance } from './types.js'
 
-const log = Logger('bitsocial:5chan-board-manager:archiver')
+const moduleLog = Logger({ namespace: 'bitsocial:5chan-board-manager:archiver' })
 
 /** Read from old configs but ignored: the bump limit is applied by the page sort now. */
 const DEPRECATED_MODERATION_REASONS: readonly DeprecatedModerationReason[] = ['archiveBumpLimit', 'lockBumpLimit']
@@ -41,7 +41,7 @@ export function resolvePurgeSweepIntervalMs(
 ): number {
   if (optionValue !== undefined) {
     if (!Number.isInteger(optionValue) || optionValue < 0) {
-      log.error(`invalid purge sweep interval ${optionValue}, falling back to ${DEFAULTS.purgeSweepIntervalMs}ms`)
+      moduleLog.error(`invalid purge sweep interval ${optionValue}, falling back to ${DEFAULTS.purgeSweepIntervalMs}ms`)
       return DEFAULTS.purgeSweepIntervalMs
     }
     return optionValue
@@ -59,7 +59,7 @@ export function resolvePurgeSweepIntervalMs(
   const intervalMs = seconds * 1000
 
   if (!Number.isFinite(intervalMs)) {
-    log.error(
+    moduleLog.error(
       `invalid PURGE_SWEEP_INTERVAL_SECONDS ${JSON.stringify(envValue)}, falling back to ${DEFAULTS.purgeSweepIntervalMs}ms`,
     )
     return DEFAULTS.purgeSweepIntervalMs
@@ -79,6 +79,17 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   } = options
 
   const communityPublicKey = options.communityPublicKey
+  // Every line about this board carries its community's public key, the tag pkc-js and the RPC
+  // node put on their own lines about it, so one search finds all three. `name` joins it once
+  // the RPC node has said what the community is called.
+  const log = moduleLog.child({ tags: { publicKey: communityPublicKey } })
+  let communityName: string | undefined
+  function setCommunityName(name: string | undefined): void {
+    communityName = name || undefined
+    log.setTags({ publicKey: communityPublicKey, name: communityName })
+  }
+  /** Logger for lines about one comment: `cid`, and `parentCid` when it is a reply. */
+  const commentLog = (cid: string, parentCid?: string) => log.child({ tags: { cid, parentCid: parentCid || undefined } })
   // What the board is called in log lines: the community's name when it has one, its public key
   // otherwise. The RPC node owns the name, so this follows it and is never written to the
   // board's config. Moderations are addressed to the public key, the board's identity, not to
@@ -159,6 +170,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     ))
   }
   communityAddress = hosted.address
+  setCommunityName(hosted.name)
 
   async function ensureModRole(community: Community, signerAddress: string): Promise<void> {
     const roles = community.roles ?? {}
@@ -187,7 +199,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
 
   async function archiveThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
-    log(`archiving thread ${commentCid} (${reason})`)
+    commentLog(commentCid)(`archiving thread ${commentCid} (${reason})`)
     const mod = await pkc.createCommentModeration({
       commentCid,
       commentModeration: { archived: true, reason },
@@ -200,7 +212,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
 
   async function purgeThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
-    log(`purging thread ${commentCid}`)
+    commentLog(commentCid)(`purging thread ${commentCid}`)
     const mod = await pkc.createCommentModeration({
       commentCid,
       commentModeration: { purged: true, reason },
@@ -212,8 +224,8 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     saveState(statePath, state)
   }
 
-  async function purgeDeletedComment(commentCid: string, signer: Signer, reason: string): Promise<void> {
-    log(`purging author-deleted comment ${commentCid}`)
+  async function purgeDeletedComment(commentCid: string, signer: Signer, reason: string, parentCid?: string): Promise<void> {
+    commentLog(commentCid, parentCid)(`purging author-deleted comment ${commentCid}`)
     const mod = await pkc.createCommentModeration({
       commentCid,
       commentModeration: { purged: true, reason },
@@ -242,14 +254,14 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
         try {
           await purgeThread(cid, signer, moderationReasons.purgeArchived)
         } catch (err) {
-          log.error(`failed to purge thread ${cid}: ${err}`)
+          commentLog(cid).error(`failed to purge thread ${cid}: ${err}`)
         }
       }
     }
   }
 
-  async function findDeletedReplies(thread: ThreadComment): Promise<string[]> {
-    const deletedCids: string[] = []
+  async function findDeletedReplies(thread: ThreadComment): Promise<Array<{ cid: string; parentCid: string }>> {
+    const deletedCids: Array<{ cid: string; parentCid: string }> = []
     const visited = new Set<string>()
     const queue: Array<{ pageCid: string; parentCid: string }> = []
     const commentCache = new Map<string, Comment>()
@@ -271,15 +283,15 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       queue.push({ pageCid, parentCid })
     }
 
-    function processComments(comments: ThreadComment[]): void {
+    function processComments(comments: ThreadComment[], parentCid: string): void {
       for (const comment of comments) {
         if (comment.deleted) {
-          deletedCids.push(comment.cid)
+          deletedCids.push({ cid: comment.cid, parentCid })
         }
         if (comment.replies?.pages) {
           for (const page of Object.values(comment.replies.pages)) {
             if (!page) continue
-            processComments(page.comments)
+            processComments(page.comments, comment.cid)
             enqueue(page.nextCid, comment.cid)
           }
         }
@@ -294,7 +306,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     if (thread.replies?.pages) {
       for (const page of Object.values(thread.replies.pages)) {
         if (!page) continue
-        processComments(page.comments)
+        processComments(page.comments, thread.cid)
         enqueue(page.nextCid, thread.cid)
       }
     }
@@ -309,10 +321,10 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       try {
         const parentComment = await getCommentInstance(parentCid)
         const page = await parentComment.replies.getPage({ cid: pageCid })
-        processComments(page.comments)
+        processComments(page.comments, parentCid)
         enqueue(page.nextCid, parentCid)
       } catch (err) {
-        log.error(`failed to fetch reply page ${pageCid} for comment ${parentCid}: ${err}`)
+        commentLog(parentCid).error(`failed to fetch reply page ${pageCid} for comment ${parentCid}: ${err}`)
       }
     }
 
@@ -427,7 +439,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
           await purgeThread(thread.cid, signer, moderationReasons.purgeCapacity)
           noArchivePurgedThreads.add(thread.cid)
         } catch (err) {
-          log.error(`failed to purge thread ${thread.cid}: ${err}`)
+          commentLog(thread.cid).error(`failed to purge thread ${thread.cid}: ${err}`)
         }
         continue
       }
@@ -436,7 +448,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       try {
         await archiveThread(thread.cid, signer, moderationReasons.archiveCapacity)
       } catch (err) {
-        log.error(`failed to archive thread ${thread.cid}: ${err}`)
+        commentLog(thread.cid).error(`failed to archive thread ${thread.cid}: ${err}`)
       }
     }
 
@@ -449,22 +461,22 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
         try {
           await purgeDeletedComment(thread.cid, signer, moderationReasons.purgeDeleted)
         } catch (err) {
-          log.error(`failed to purge deleted thread ${thread.cid}: ${err}`)
+          commentLog(thread.cid).error(`failed to purge deleted thread ${thread.cid}: ${err}`)
         }
       }
 
       if (thread.replies) {
         try {
           const deletedReplyCids = await findDeletedReplies(thread)
-          for (const cid of deletedReplyCids) {
+          for (const { cid, parentCid } of deletedReplyCids) {
             try {
-              await purgeDeletedComment(cid, signer, moderationReasons.purgeDeleted)
+              await purgeDeletedComment(cid, signer, moderationReasons.purgeDeleted, parentCid)
             } catch (err) {
-              log.error(`failed to purge deleted reply ${cid}: ${err}`)
+              commentLog(cid, parentCid).error(`failed to purge deleted reply ${cid}: ${err}`)
             }
           }
         } catch (err) {
-          log.error(`failed to scan replies for thread ${thread.cid}: ${err}`)
+          commentLog(thread.cid).error(`failed to scan replies for thread ${thread.cid}: ${err}`)
         }
       }
     }
@@ -481,9 +493,10 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     return failStartup(error)
   }
 
-  function noteRename(newAddress: string): void {
+  function noteRename(newAddress: string, newName: string | undefined): void {
     log(`community ${communityPublicKey} is now addressed as ${newAddress} (was ${communityAddress})`)
     communityAddress = newAddress
+    setCommunityName(newName)
   }
 
   let updateRunning = false
@@ -580,9 +593,10 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
 
   const onCommunitiesChange = (): void => {
-    const hostedAddress = hostedCommunityByPublicKey(pkc, communityPublicKey)?.address
-    if (stopped || hostedAddress === undefined || hostedAddress === communityAddress) return
-    noteRename(hostedAddress)
+    const hosted = hostedCommunityByPublicKey(pkc, communityPublicKey)
+    if (stopped || hosted === undefined || hosted.address === communityAddress) return
+    const hostedAddress = hosted.address
+    noteRename(hostedAddress, hosted.name)
     // A retry still waiting was for the previous name
     clearTimeout(renameRetryTimer)
     renameRetryTimer = undefined
@@ -662,6 +676,9 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
 
   return {
+    get name() {
+      return communityName
+    },
     async stop() {
       stopped = true
       if (purgeSweepInterval) clearInterval(purgeSweepInterval)

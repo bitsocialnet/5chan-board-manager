@@ -3,8 +3,9 @@ import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, renameSync, 
 import { join } from 'node:path'
 import { tmpdir, hostname } from 'node:os'
 import { createRequire } from 'node:module'
+import { formatWithOptions } from 'node:util'
 import lockfile from '@pkcprotocol/proper-lock-file'
-import Logger from '@pkcprotocol/pkc-logger'
+import Logger, { type LogEntry } from '@pkcprotocol/pkc-logger'
 import { loadState, saveState } from './state.js'
 import type { BoardManagerState, PKCInstance, Page, ThreadComment, BoardManagerOptions } from './types.js'
 import { startBoardManager, resolvePurgeSweepIntervalMs } from './board-manager.js'
@@ -2361,6 +2362,175 @@ describe('board manager logic', () => {
     })
   })
 
+  describe('log tags', () => {
+    // Each line about a board carries the board's identifiers as pkc-logger tags, under the
+    // keys pkc-js uses for its own lines, so one search of the log finds a board or a comment.
+    const KEY = '12D3KooWTagKey'
+    const named = (name: string) => ({ name, publicKey: KEY, address: name, started: true })
+    let entries: LogEntry[]
+    let stopListening: () => void
+
+    beforeEach(() => {
+      Logger.enable('bitsocial:5chan-board-manager*')
+      entries = []
+      stopListening = Logger.addListener((entry) => { entries.push(entry) })
+    })
+
+    afterEach(() => {
+      stopListening()
+      Logger.disable()
+    })
+
+    const entryWith = (text: string) => {
+      const entry = entries.find((candidate) => candidate.msg.includes(text))
+      if (!entry) throw new Error(`no log line containing "${text}" in:\n${entries.map((e) => e.msg).join('\n')}`)
+      return entry
+    }
+
+    function threadsWithDeletedReply() {
+      return [
+        mockThread('QmNewest'),
+        mockThread('QmOverCapacity', {
+          replies: {
+            pages: { newFlat: { comments: [mockThread('QmDeletedReply', { deleted: true })], nextCid: undefined } },
+            pageCids: {},
+          },
+        }),
+      ]
+    }
+
+    async function startTaggedBoard(hosted: PKCInstance['communities'], communityProps: { address?: string; name?: string } = {}) {
+      const mock = createMockPKC()
+      mock.instance.communities = hosted
+      const threads = threadsWithDeletedReply()
+      const mockSub = createMockCommunity({
+        pageCids: { active: 'QmPage1' },
+        pages: {},
+        getPage: vi.fn().mockImplementation(async () => ({ comments: [...threads], nextCid: undefined }) as Page),
+      }, communityProps.address ?? hosted[0]?.address ?? KEY)
+      Object.assign(mockSub, { name: communityProps.name })
+      vi.mocked(mock.instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      // capacity 1: QmOverCapacity is archived, its deleted reply is purged
+      const boardManager = await startBoardManager({
+        communityPublicKey: KEY,
+        pkcRpcUrl: 'ws://localhost:9138',
+        boardDir,
+        perPage: 1,
+        pages: 1,
+      })
+      await vi.waitFor(() => {
+        expect(mock.publishedModerations).toHaveLength(2)
+      })
+      return { ...mock, boardManager, mockSub, threads }
+    }
+
+    it('tags every line with the public key, and with the name once the RPC node has been reached', async () => {
+      const { boardManager } = await startTaggedBoard([named('tagged.bso')])
+      await boardManager.stop()
+
+      // Logged before the connection: the name is not known yet
+      expect(entryWith('starting board manager for').tags).toEqual({ publicKey: KEY })
+      expect(entryWith('board manager running for').tags).toEqual({ publicKey: KEY, name: 'tagged.bso' })
+      expect(entryWith('board manager stopped for').tags).toEqual({ publicKey: KEY, name: 'tagged.bso' })
+      expect(boardManager.name).toBe('tagged.bso')
+      for (const entry of entries) {
+        expect(entry.tags.publicKey, entry.msg).toBe(KEY)
+        expect(entry.namespace).toBe('bitsocial:5chan-board-manager:archiver')
+      }
+    })
+
+    it('adds cid to a line about a comment, and parentCid when it is a reply', async () => {
+      const { boardManager } = await startTaggedBoard([named('tagged.bso')])
+      await boardManager.stop()
+
+      expect(entryWith('archiving thread QmOverCapacity').tags).toEqual({
+        publicKey: KEY, name: 'tagged.bso', cid: 'QmOverCapacity',
+      })
+      expect(entryWith('purging author-deleted comment QmDeletedReply').tags).toEqual({
+        publicKey: KEY, name: 'tagged.bso', cid: 'QmDeletedReply', parentCid: 'QmOverCapacity',
+      })
+    })
+
+    it('tags the line of a failed moderation with the comment it was for', async () => {
+      const mock = createMockPKC()
+      mock.instance.communities = [named('tagged.bso')]
+      vi.mocked(mock.instance.createCommentModeration).mockRejectedValue(new Error('publish refused'))
+      const threads = threadsWithDeletedReply()
+      const mockSub = createMockCommunity({
+        pageCids: { active: 'QmPage1' },
+        pages: {},
+        getPage: vi.fn().mockResolvedValue({ comments: threads, nextCid: undefined } as Page),
+      }, 'tagged.bso')
+      vi.mocked(mock.instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      const boardManager = await startBoardManager({ communityPublicKey: KEY, pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1 })
+      await vi.waitFor(() => {
+        expect(entries.some((entry) => entry.msg.includes('failed to purge deleted reply'))).toBe(true)
+      })
+      await boardManager.stop()
+
+      expect(entryWith('failed to archive thread QmOverCapacity')).toMatchObject({
+        level: 'error', tags: { publicKey: KEY, name: 'tagged.bso', cid: 'QmOverCapacity' },
+      })
+      expect(entryWith('failed to purge deleted reply QmDeletedReply').tags).toEqual({
+        publicKey: KEY, name: 'tagged.bso', cid: 'QmDeletedReply', parentCid: 'QmOverCapacity',
+      })
+    })
+
+    it('has no name tag for a community without a name', async () => {
+      const { boardManager } = await startTaggedBoard([{ publicKey: KEY, address: KEY, started: true }])
+      await boardManager.stop()
+
+      expect(entries.length).toBeGreaterThan(3)
+      for (const entry of entries) {
+        expect(entry.tags, entry.msg).not.toHaveProperty('name')
+        expect(Object.values(entry.tags)).not.toContain('')
+      }
+      expect(boardManager.name).toBeUndefined()
+    })
+
+    it('tags a start failure with the public key only when the RPC node is unreachable', async () => {
+      vi.mocked(connectToPkcRpc).mockRejectedValueOnce(new Error('RPC unavailable'))
+
+      await expect(startBoardManager({ communityPublicKey: KEY, pkcRpcUrl: 'ws://localhost:9138', boardDir }))
+        .rejects.toThrow('RPC unavailable')
+
+      expect(entries.map((entry) => entry.tags)).toEqual([{ publicKey: KEY }])
+    })
+
+    it('follows a rename: later lines carry the new name', async () => {
+      const { boardManager, instance, setHostedCommunities, threads, publishedModerations } = await startTaggedBoard([named('tagged.bso')])
+
+      const renamedSub = createMockCommunity({
+        pageCids: { active: 'QmPage1' },
+        pages: {},
+        getPage: vi.fn().mockResolvedValue({ comments: [mockThread('QmAfterRename'), mockThread('QmNewest'), ...threads.slice(1)], nextCid: undefined } as Page),
+      }, 'renamed.bso')
+      vi.mocked(instance.getCommunity).mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+      setHostedCommunities([named('renamed.bso')])
+      await vi.waitFor(() => {
+        expect(publishedModerations.some((mod) => mod.commentCid === 'QmNewest')).toBe(true)
+      })
+      await boardManager.stop()
+
+      expect(entryWith('archiving thread QmOverCapacity').tags.name).toBe('tagged.bso')
+      expect(entryWith('archiving thread QmNewest').tags).toEqual({ publicKey: KEY, name: 'renamed.bso', cid: 'QmNewest' })
+      expect(entryWith('board manager stopped for').tags).toEqual({ publicKey: KEY, name: 'renamed.bso' })
+      expect(boardManager.name).toBe('renamed.bso')
+    })
+
+    it('drops the name tag when a community loses its name', async () => {
+      const { boardManager, setHostedCommunities } = await startTaggedBoard([named('tagged.bso')])
+
+      setHostedCommunities([{ publicKey: KEY, address: KEY, started: true }])
+      await new Promise((r) => setTimeout(r, 50))
+      await boardManager.stop()
+
+      expect(entryWith('board manager stopped for').tags).toEqual({ publicKey: KEY })
+    })
+  })
+
   describe('heartbeat', () => {
     const debugModule = getPkcLoggerDebugModule()
     let originalDebugLog: typeof debugModule.log
@@ -2378,16 +2548,18 @@ describe('board manager logic', () => {
       Logger.disable()
     })
 
-    function heartbeatLogs(): unknown[][] {
-      return debugLogSpy.mock.calls.filter(
-        (c) => typeof c[0] === 'string' && c[0].includes('heartbeat'),
-      )
+    // pkc-logger hands `debug` a format string and its arguments ("[%s] %s", tags, message for a
+    // tagged line), so the message is not in a fixed position: match on the line as printed.
+    function printedLines(): string[] {
+      return debugLogSpy.mock.calls.map((call) => formatWithOptions({ colors: false }, ...(call as [unknown, ...unknown[]])))
     }
 
-    function staleLogs(): unknown[][] {
-      return debugLogSpy.mock.calls.filter(
-        (c) => typeof c[0] === 'string' && c[0].includes('no update events for'),
-      )
+    function heartbeatLogs(): string[] {
+      return printedLines().filter((line) => line.includes('heartbeat — last update'))
+    }
+
+    function staleLogs(): string[] {
+      return printedLines().filter((line) => line.includes('no update events for'))
     }
 
     it('touches the heartbeat file and logs a heartbeat line on each tick', async () => {

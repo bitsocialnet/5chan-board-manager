@@ -65,6 +65,8 @@ export interface BoardManagerOptions {
 }
 
 export interface BoardManagerResult {
+  /** The community's name as the RPC node last reported it. Undefined for a community without one. */
+  readonly name?: string
   stop: () => Promise<void>
 }
 

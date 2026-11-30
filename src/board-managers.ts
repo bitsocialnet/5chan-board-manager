@@ -7,7 +7,7 @@ import { loadConfig, globalConfigPath } from './config-manager.js'
 import { resolveBoardManagerOptions } from './multi-config.js'
 import type { BoardManagerResult, InvalidBoardConfig, MultiBoardConfig } from './types.js'
 
-const log = Logger('bitsocial:5chan-board-manager')
+const log = Logger({ namespace: 'bitsocial:5chan-board-manager' })
 
 export interface BoardManagers {
   readonly boardManagers: ReadonlyMap<string, BoardManagerResult>
@@ -43,6 +43,17 @@ export async function startBoardManagers(
   let reloadPending = false
   let stopped = false
 
+  // The supervisor's lines about a board carry the tags the board's own lines do, so a search
+  // for a board's public key also shows why it was stopped or failed to start. The supervisor
+  // has no RPC connection: it learns a board's name from its running manager, and keeps the
+  // last one for lines logged while the board is down.
+  const knownNames = new Map<string, string>()
+  function boardLog(publicKey: string) {
+    const name = boardManagers.get(publicKey)?.name ?? knownNames.get(publicKey)
+    if (name) knownNames.set(publicKey, name)
+    return log.child({ tags: { publicKey, name } })
+  }
+
   // A board directory that fails to load is reported once per distinct problem, not on every
   // reconcile. It is keyed by directory name in `errors`, beside the boards that failed to start.
   /** Running boards whose config was unreadable while the global settings changed. */
@@ -68,12 +79,12 @@ export async function startBoardManagers(
   for (const board of initialConfig.boards) {
     const options = resolveBoardManagerOptions(board, initialConfig, configDir)
     try {
-      log(`starting board manager for ${board.publicKey}`)
+      boardLog(board.publicKey)(`starting board manager for ${board.publicKey}`)
       const result = await startBoardManager({ ...options, ...runtimeOptions })
       boardManagers.set(board.publicKey, result)
     } catch (err) {
       const error = err instanceof Error ? err : new Error(String(err))
-      log.error(`failed to start board manager for ${board.publicKey}: ${error.message}`)
+      boardLog(board.publicKey).error(`failed to start board manager for ${board.publicKey}: ${error.message}`)
       errors.set(board.publicKey, error)
     }
   }
@@ -142,15 +153,16 @@ export async function startBoardManagers(
       const manager = boardManagers.get(publicKey)
       if (manager) {
         try {
-          log(`stopping board manager for removed board ${publicKey}`)
+          boardLog(publicKey)(`stopping board manager for removed board ${publicKey}`)
           await manager.stop()
         } catch (err) {
-          log.error(`failed to stop board manager for ${publicKey}: ${err}`)
+          boardLog(publicKey).error(`failed to stop board manager for ${publicKey}: ${err}`)
         }
         boardManagers.delete(publicKey)
       }
       // A directory that does not load keeps the error reported for it above
       if (!unreadable.has(publicKey)) errors.delete(publicKey)
+      knownNames.delete(publicKey)
     }
 
     // Restart changed board managers
@@ -158,10 +170,10 @@ export async function startBoardManagers(
       const manager = boardManagers.get(board.publicKey)
       if (manager) {
         try {
-          log(`stopping board manager for changed board ${board.publicKey}`)
+          boardLog(board.publicKey)(`stopping board manager for changed board ${board.publicKey}`)
           await manager.stop()
         } catch (err) {
-          log.error(`failed to stop board manager for ${board.publicKey}: ${err}`)
+          boardLog(board.publicKey).error(`failed to stop board manager for ${board.publicKey}: ${err}`)
         }
         boardManagers.delete(board.publicKey)
       }
@@ -169,12 +181,12 @@ export async function startBoardManagers(
 
       const options = resolveBoardManagerOptions(board, newConfig, configDir)
       try {
-        log(`starting board manager for changed board ${board.publicKey}`)
+        boardLog(board.publicKey)(`starting board manager for changed board ${board.publicKey}`)
         const result = await startBoardManager({ ...options, ...runtimeOptions })
         boardManagers.set(board.publicKey, result)
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err))
-        log.error(`failed to start board manager for ${board.publicKey}: ${error.message}`)
+        boardLog(board.publicKey).error(`failed to start board manager for ${board.publicKey}: ${error.message}`)
         errors.set(board.publicKey, error)
       }
     }
@@ -183,13 +195,13 @@ export async function startBoardManagers(
     for (const board of added) {
       const options = resolveBoardManagerOptions(board, newConfig, configDir)
       try {
-        log(`starting board manager for added board ${board.publicKey}`)
+        boardLog(board.publicKey)(`starting board manager for added board ${board.publicKey}`)
         const result = await startBoardManager({ ...options, ...runtimeOptions })
         boardManagers.set(board.publicKey, result)
         errors.delete(board.publicKey)
       } catch (err) {
         const error = err instanceof Error ? err : new Error(String(err))
-        log.error(`failed to start board manager for ${board.publicKey}: ${error.message}`)
+        boardLog(board.publicKey).error(`failed to start board manager for ${board.publicKey}: ${error.message}`)
         errors.set(board.publicKey, error)
       }
     }
@@ -280,7 +292,7 @@ export async function startBoardManagers(
           try {
             await manager.stop()
           } catch (err) {
-            log.error(`error stopping board manager for ${publicKey}: ${err}`)
+            boardLog(publicKey).error(`error stopping board manager for ${publicKey}: ${err}`)
             throw err
           }
         }),

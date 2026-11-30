@@ -48,7 +48,7 @@ pkc-js 0.0.132 adds `comment.gallery`, a list of extra media links on a post or 
 
 The preset sets both to `0`: a post or reply may have a `link` but no gallery, like 4chan's one file per post. The count is on top of `link`, because `requirePostLink` and `requirePostLinkIsMedia` only look at `link`, so a board that allows 4 files per post sets `maxPostGalleryItems: 3`. `noImages`, `noVideos`, `noAudio` and their reply versions apply to every gallery item as well.
 
-Raise the limits in the preset before running `5chan board add`, or on an existing board with bitsocial-cli (`bitsocial community edit <address> --features.maxPostGalleryItems 3 --features.maxReplyGalleryItems 3`). bitsocial-cli 0.19.119 or newer (pkc-js 0.0.132) enforces them; 0.19.116 to 0.19.118 stores the fields without checking galleries. The 5chan frontend does not render or publish galleries yet, so until it does, raising the limits only affects other clients.
+Raise the limits in the preset before running `5chan board add`, or on an existing board with bitsocial-cli (`bitsocial community edit <address> --features.maxPostGalleryItems 3 --features.maxReplyGalleryItems 3`). bitsocial-cli enforces them from 0.19.119 (pkc-js 0.0.132), so every version the board manager supports does. The 5chan frontend does not render or publish galleries yet, so until it does, raising the limits only affects other clients.
 
 ### Config Directory Layout
 
@@ -111,8 +111,8 @@ All fields except each board's `publicKey` are optional:
 Docker is the only supported install path. The published image
 (`ghcr.io/bitsocialnet/5chan-board-manager:latest`) is built and tested with the
 bitsocial-cli version the default preset assumes (pinned in the compose files;
-the board manager needs bitsocial-cli **0.19.116 or newer**: its pkc-js 0.0.129 changed
-the shape of the communities list the RPC sends, and older servers no longer connect),
+the board manager needs bitsocial-cli **0.20.0 or newer**: its pkc-js 0.0.165 passes page
+sorts the logger that the preset's `@pkcprotocol/active-page-sort` release uses),
 including the `@bitsocial/spam-blocker-challenge` and `@pkcprotocol/active-page-sort`
 packages that the preset references. Running 5chan
 outside Docker — or against a bitsocial-cli you manage yourself — is possible
@@ -209,7 +209,7 @@ bitsocial challenge install @bitsocial/spam-blocker-challenge
 
 If you do not want this dependency, remove both `@bitsocial/spam-blocker-challenge` entries from your preset (they are marked optional in the file) or use `--skip-apply-defaults`.
 
-**You must also install the bump-order page sort** (bitsocial-cli 0.19.116 or newer, the board manager's minimum). The default preset names it in `settings.pages`, and the RPC server rejects `5chan board add --apply-defaults` with `ERR_RPC_CLIENT_PAGE_SORT_NAME_NOT_AVAILABLE_ON_SERVER` when it is missing:
+**You must also install the bump-order page sort** (bitsocial-cli 0.20.0 or newer, the board manager's minimum). The default preset names it in `settings.pages`, and the RPC server rejects `5chan board add --apply-defaults` with `ERR_RPC_CLIENT_PAGE_SORT_NAME_NOT_AVAILABLE_ON_SERVER` when it is missing:
 
 ```bash
 bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
@@ -378,7 +378,7 @@ The bundled preset sets `settings.pages` (configurable page sorts, pkc-js 0.0.10
 - **replies**: `old` (thread view, oldest first, embedded) and `new` (board-view reply preview, fetched on demand). 5chan requests these keys and flattens them client-side, so they are not `oldFlat`/`newFlat`.
 - **Older 5chan clients**: 5chan v0.10.0 and older (desktop and Android builds not yet updated) fetch the posts `new` sort for the catalog's "creation date" option. To keep that option working for them, add `{ "name": "new" }` to `pages.posts` (not preloaded, so it costs no record bytes).
 
-Requires `bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7` on the bitsocial-cli instance (0.19.116 or newer), see [Installation](#installation).
+Requires `bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7` on the bitsocial-cli instance (0.20.0 or newer), see [Installation](#installation).
 
 Notes for operators:
 
@@ -864,6 +864,32 @@ Uses `pkc-logger` (same logger as the pkc-js ecosystem). Key events logged:
 - Config hot-reload events
 - Mod role auto-added
 - Errors
+
+**Tags.** A line about a board or a comment carries identifiers as tags, printed in brackets after the namespace:
+
+```
+bitsocial:5chan-board-manager:archiver [publicKey=12D3KooW..., name=random.bso, cid=Qm...] archiving thread Qm... (...)
+bitsocial:5chan-board-manager [publicKey=12D3KooW..., name=random.bso] stopping board manager for changed board 12D3KooW...
+```
+
+| Tag | On | Value |
+| --- | --- | --- |
+| `publicKey` | Every line about a board, from the board manager and from the supervisor that starts and stops it | The public key of the board's community |
+| `name` | The same lines, once bitsocial-cli has been reached | The community's name. Left out for a community without one. It follows a rename |
+| `cid` | Lines about a comment (archive, purge, and their failures) | The comment's CID |
+| `parentCid` | Lines about a reply | The CID of the comment it replies to |
+
+These are the keys pkc-js and bitsocial-cli use for their own lines, so one search finds a board or a comment in both logs:
+
+```bash
+5chan logs | grep -F "publicKey=$KEY"      # everything about one board, including why it stopped or failed to start
+5chan logs | grep -F "name=random.bso"     # the same by name, for lines logged after the RPC connection
+5chan logs | grep -F "cid=$CID"            # one comment; does not match parentCid=
+5chan logs | grep -F "parentCid=$CID"      # the replies of one comment
+```
+
+- A line logged before the RPC connection, such as a start failure while bitsocial-cli is down, has `publicKey` but no `name`.
+- Lines that are not about one board (`config reloaded: ...`) have no tags.
 
 **Daemon log file.** When `5chan start` runs, stdout and stderr are captured to a
 rotated log file under `$XDG_STATE_HOME/5chan/log/` (inside Docker: `/data/5chan/log/`).
