@@ -2209,6 +2209,51 @@ describe('board manager logic', () => {
       await boardManager.stop()
     })
 
+    it('does not reload a second time when a later rename loaded after an earlier one failed', async () => {
+      const { boardManager, instance, setHostedCommunities } = await startKeyedBoard({ renameRetryIntervalMs: 50 })
+      const renamedSub = communityWithThreads([], 'second.bso')
+      vi.mocked(instance.getCommunity)
+        .mockRejectedValueOnce(new Error('community unavailable'))
+        .mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      // The second rename arrives while the reload for the first is still pending
+      setHostedCommunities([named('first.bso')])
+      setHostedCommunities([named('second.bso')])
+      await vi.waitFor(() => {
+        expect(instance.getCommunity).toHaveBeenCalledTimes(3)
+      })
+      await new Promise((r) => setTimeout(r, 200))
+
+      // the start, the failed reload and the one that worked: no retry of the failed one
+      expect(instance.getCommunity).toHaveBeenCalledTimes(3)
+      expect(renamedSub.stop).not.toHaveBeenCalled()
+      await boardManager.stop()
+    })
+
+    it('follows a rename that happened while the board was starting', async () => {
+      const keyBoardDir = join(dir, 'boards', KEY)
+      mkdirSync(keyBoardDir, { recursive: true })
+      const mock = createMockPKC()
+      mock.instance.communities = [unnamed]
+      const loadedBeforeRename = communityWithThreads([], KEY)
+      const loadedAfterRename = communityWithThreads([], 'random.bso')
+      vi.mocked(mock.instance.getCommunity)
+        .mockImplementationOnce(async () => {
+          // Renamed before the board manager listens for renames: no event will tell it
+          mock.instance.communities = [named('random.bso')]
+          return loadedBeforeRename as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>
+        })
+        .mockResolvedValue(loadedAfterRename as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      const boardManager = await startBoardManager({ communityPublicKey: KEY, pkcRpcUrl: 'ws://localhost:9138', boardDir: keyBoardDir })
+      await vi.waitFor(() => {
+        expect(mock.instance.getCommunity).toHaveBeenCalledTimes(2)
+        expect(loadedAfterRename.update).toHaveBeenCalled()
+      })
+      expect(loadedBeforeRename.stop).toHaveBeenCalled()
+      await boardManager.stop()
+    })
+
     it('stops trying to load a renamed community once stopped', async () => {
       const { boardManager, instance, setHostedCommunities } = await startKeyedBoard({ renameRetryIntervalMs: 20 })
       vi.mocked(instance.getCommunity).mockRejectedValue(new Error('community unavailable'))

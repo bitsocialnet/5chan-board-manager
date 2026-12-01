@@ -564,9 +564,13 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       community.on('update', updateHandler)
       await community.update()
       log(`community ${communityPublicKey} loaded again as ${hostedAddress}, moderation continues`)
+      // A retry left by an earlier reload that failed would stop and reload this working one
+      clearTimeout(renameRetryTimer)
+      renameRetryTimer = undefined
     }).catch((err: unknown) => {
       if (stopped) return
       log.error(`failed to follow the rename of ${communityPublicKey} to ${hostedAddress}, it is not moderated until this works, trying again in ${Math.round(renameRetryIntervalMs / 1000)}s: ${err}`)
+      clearTimeout(renameRetryTimer)
       renameRetryTimer = setTimeout(() => {
         renameRetryTimer = undefined
         if (!stopped) reloadRenamedCommunity(communityAddress)
@@ -585,6 +589,8 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     reloadRenamedCommunity(hostedAddress)
   }
   pkc.on('communitieschange', onCommunitiesChange)
+  // A rename between loading the community and adding this listener is not reported again
+  onCommunitiesChange()
 
   // Archiving reacts to board activity, but purging is purely time-based: once a
   // thread has been archived, nothing else needs to happen for its retention to

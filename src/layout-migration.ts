@@ -78,7 +78,7 @@ async function resolvePublicKey(pkc: PKCInstance, address: string): Promise<stri
     if (community.publicKey) return community.publicKey
     throw new Error('the community has no public key yet')
   } catch (err) {
-    throw new Error(`cannot find the public key of board "${address}": the RPC node does not host it and its name did not resolve (${(err as Error).message}). If the community was renamed, rename boards/${address}/ and the "address" in its config.json to the new name; otherwise make the name resolvable. Then start again. To leave the board out instead, move boards/${address}/ out of the config directory rather than deleting it: its state.json holds the board's moderator key`)
+    throw new Error(`cannot find the public key of board "${address}": the RPC node does not host it and its name did not resolve (${(err as Error).message}). If the community was renamed, rename boards/${address}/ to the new name, set the "address" in its config.json to the new name, and in its state.json rename the "${address}" key under "signers" to the new name, keeping its privateKey; otherwise make the name resolvable. Then start again. To leave the board out instead, move boards/${address}/ out of the config directory rather than deleting it: its state.json holds the board's moderator key`)
   } finally {
     clearTimeout(timer)
   }
