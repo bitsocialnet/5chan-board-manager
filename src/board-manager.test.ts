@@ -61,7 +61,8 @@ function createMockPKC(publishDelayMs = 0) {
     }),
     createSigner: vi.fn().mockResolvedValue({ ...mockSigner }),
     getCommunity: vi.fn(),
-    communities: [] as PKCInstance['communities'],
+    // The node hosts every board these tests start, unless a test says otherwise
+    communities: ['board.bso', 'board1.bso', 'board2.bso'].map((name) => hostedEntry(name)),
     createCommentModeration: vi.fn().mockImplementation((opts: MockModerationRecord) => ({
       ...opts,
       publish: vi.fn().mockImplementation(async () => {
@@ -877,32 +878,25 @@ describe('board manager logic', () => {
       await boardManager.stop()
     })
 
-    it('throws for remote community when signer has no mod role', async () => {
+    it('refuses to start a board on a community the node does not host', async () => {
       const { instance } = createMockPKC()
-      // communities is empty → board.bso is remote
-      instance.communities = []
-
-      const mockSub = createMockCommunity({
-        pageCids: {},
-        pages: {},
-      })
-      // Signer has no role
-      ;(mockSub as unknown as { roles: Record<string, unknown> }).roles = {}
-      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+      instance.communities = [hostedEntry('other.bso')]
 
       await expect(startBoardManager({
         communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })).rejects.toThrow(
-        'Signer mock-address-123 does not have a moderator role on remote community board.bso. Ask the community owner to add this address as a moderator.'
+        'Community board.bso is not hosted by the RPC node at ws://localhost:9138. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove board.bso".'
       )
+
+      expect(instance.getCommunity).not.toHaveBeenCalled()
+      expect(instance.destroy).toHaveBeenCalledOnce()
+      expect(existsSync(join(boardDir, 'state.json.lock'))).toBe(false)
     })
 
-    it('starts successfully for remote community when signer has mod role', async () => {
+    it('leaves the roles alone when the signer already has a mod role', async () => {
       const { instance } = createMockPKC()
-      // communities is empty → board.bso is remote
-      instance.communities = []
 
       const mockSub = createMockCommunity({
         pageCids: {},
@@ -923,10 +917,8 @@ describe('board manager logic', () => {
       await boardManager.stop()
     })
 
-    it('auto-grants mod role for local community without mod role', async () => {
+    it('grants its signer the mod role when it has none', async () => {
       const { instance } = createMockPKC()
-      // communities includes board.bso → it's local
-      instance.communities = [hostedEntry('board.bso')]
 
       const mockSub = createMockCommunity({
         pageCids: {},
@@ -1250,23 +1242,6 @@ describe('board manager logic', () => {
         expect(publishedModerations).toHaveLength(1)
       })
       await boardManager.stop()
-    })
-
-    it('never edits a remote board', async () => {
-      const { instance, publishedModerations } = createMockPKC()
-      const { mockSub, boardManagerPromise } = startLocalBoard(instance, undefined, 500)
-      instance.communities = []
-      Object.assign(mockSub, {
-        pageSorts: { posts: { active: { name: '@pkcprotocol/active-page-sort', publicOptions: { bumpLimit: '300' } } } },
-      })
-      const boardManager = await boardManagerPromise
-
-      await vi.waitFor(() => {
-        expect(publishedModerations).toHaveLength(1)
-      })
-      await boardManager.stop()
-
-      expect(mockSub.edit).not.toHaveBeenCalled()
     })
   })
 
@@ -2077,12 +2052,12 @@ describe('board manager logic', () => {
       }, address)
     }
 
-    async function startKeyedBoard(hosted = true) {
+    async function startKeyedBoard() {
       const keyBoardDir = join(dir, 'boards', KEY)
       mkdirSync(keyBoardDir, { recursive: true })
 
       const mock = createMockPKC()
-      if (hosted) mock.instance.communities = [unnamed]
+      mock.instance.communities = [unnamed]
       const threads = [mockThread('QmAddr0'), mockThread('QmAddr1')]
       const mockSub = communityWithThreads(threads, KEY)
       vi.mocked(mock.instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
@@ -2234,22 +2209,6 @@ describe('board manager logic', () => {
       setHostedCommunities([named('random.bso')])
       await new Promise((r) => setTimeout(r, 50))
       expect(instance.getCommunity).toHaveBeenCalledTimes(1)
-    })
-
-    it('keeps moderating a board on a community the node does not host when it is renamed', async () => {
-      const { boardManager, instance, mockSub, publishedModerations, threads } = await startKeyedBoard(false)
-
-      mockSub.address = 'random.bso'
-      threads.unshift(mockThread('QmAddrNew'))
-      mockSub._triggerUpdate()
-
-      await vi.waitFor(() => {
-        expect(publishedModerations).toHaveLength(2)
-      })
-      expect(publishedModerations[1].communityPublicKey).toBe(KEY)
-      expect(instance.getCommunity).toHaveBeenCalledTimes(1)
-
-      await boardManager.stop()
     })
   })
 

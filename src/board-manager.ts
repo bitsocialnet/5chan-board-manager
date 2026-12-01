@@ -1,5 +1,5 @@
 import { connectToPkcRpc, watchRpcDisconnect } from './pkc-rpc.js'
-import { hostedCommunityByPublicKey, isHostedCommunity } from './communities.js'
+import { hostedCommunityByPublicKey } from './communities.js'
 import Logger from '@pkcprotocol/pkc-logger'
 import { closeSync, openSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
@@ -140,7 +140,6 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   const unwatchRpc = options.onRpcDisconnect
     ? watchRpcDisconnect(pkc, options.onRpcDisconnect)
     : () => {}
-  communityAddress = hostedCommunityByPublicKey(pkc, communityPublicKey)?.address ?? communityPublicKey
 
   async function failStartup(error: unknown): Promise<never> {
     unwatchRpc()
@@ -149,15 +148,21 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     throw error
   }
 
+  // Only a community hosted by the RPC node can be managed: granting the manager's signer its
+  // moderator role and writing the bump limit into the page sort are edits of the community
+  // itself, which no role can make from another node.
+  const hosted = hostedCommunityByPublicKey(pkc, communityPublicKey)
+  if (hosted === undefined) {
+    return failStartup(new Error(
+      `Community ${communityPublicKey} is not hosted by the RPC node at ${pkcRpcUrl}. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove ${communityPublicKey}".`
+    ))
+  }
+  communityAddress = hosted.address
+
   async function ensureModRole(community: Community, signerAddress: string): Promise<void> {
     const roles = community.roles ?? {}
     if (roles[signerAddress]?.role === 'moderator' || roles[signerAddress]?.role === 'admin' || roles[signerAddress]?.role === 'owner') {
       return
-    }
-    if (!isHostedCommunity(pkc, communityPublicKey)) {
-      throw new Error(
-        `Signer ${signerAddress} does not have a moderator role on remote community ${communityAddress}. Ask the community owner to add this address as a moderator.`
-      )
     }
     log(`adding moderator role for ${signerAddress} on ${communityAddress}`)
     await community.edit({
@@ -324,19 +329,8 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   async function syncBumpLimit(community: Community): Promise<void> {
     if (!bumpLimitSyncPending) return
     const settings = community.settings
-    if (settings === undefined) {
-      // A board hosted by this RPC server loads its settings with its first updates; a remote
-      // board never shares them, so only its published sort can be checked.
-      if (isHostedCommunity(pkc, communityPublicKey)) return
-      bumpLimitSyncPending = false
-      const published = community.pageSorts?.posts?.active
-      if (published?.name !== ACTIVE_PAGE_SORT_NAME) {
-        log(`bumpLimit=${bumpLimit} has no effect: ${communityAddress} does not run ${ACTIVE_PAGE_SORT_NAME}`)
-      } else if (published.publicOptions?.bumpLimit !== String(bumpLimit)) {
-        log.error(`bump limit mismatch on remote board ${communityAddress}: configured ${bumpLimit}, ${ACTIVE_PAGE_SORT_NAME} has ${published.publicOptions?.bumpLimit ?? 'none'}; only the board owner can change it`)
-      }
-      return
-    }
+    // The RPC node sends the settings of a community it hosts with its first updates
+    if (settings === undefined) return
     bumpLimitSyncPending = false
 
     if (!runsActivePageSort(settings)) {
@@ -518,10 +512,6 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     const run = async (): Promise<void> => {
       try {
         await withWorkLock(async () => {
-          // The name of a community the RPC node does not host is only known from its records
-          if (community.address && community.address !== communityAddress && !isHostedCommunity(pkc, communityPublicKey)) {
-            noteRename(community.address)
-          }
           await syncBumpLimit(community)
           const signer = await getOrCreateSigner()
           await handleUpdate(community, signer)

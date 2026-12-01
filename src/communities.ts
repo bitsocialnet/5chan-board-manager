@@ -27,11 +27,6 @@ export function findHostedCommunity(pkc: PKCInstance, nameOrPublicKey: string): 
     entry.publicKey === nameOrPublicKey || entry.address === nameOrPublicKey || entry.name === nameOrPublicKey)
 }
 
-/** Whether the RPC node hosts the community with this public key. */
-export function isHostedCommunity(pkc: PKCInstance, publicKey: string): boolean {
-  return hostedCommunityByPublicKey(pkc, publicKey) !== undefined
-}
-
 /** Addresses of the communities the RPC node hosts, for error messages. */
 export function hostedCommunityAddresses(pkc: PKCInstance): string[] {
   return pkc.communities.map((entry) => entry.address)

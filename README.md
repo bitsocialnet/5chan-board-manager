@@ -72,6 +72,7 @@ Config and state are stored per-board under `~/.config/5chan/`, managed via `5ch
 - **The public key is the board's identity.** It does not change when the board is renamed, so nothing on disk moves when a board gets a name (`random.bso`) or a new one.
 - **The name is not stored.** bitsocial-cli owns it, and 5chan reads it from there whenever it shows or logs a board. `5chan board add/edit/remove` take a name or a public key, and `5chan board list` prints both.
 - **bitsocial-cli must be running** for every `5chan board` command and for `5chan start`. They fail with an error when the RPC node is unreachable.
+- **The community must be hosted by that bitsocial-cli.** A board whose community lives on another node fails to start (`FAILED:` with `is not hosted by the RPC node`), while the other boards run normally. Giving the manager its moderator role and writing the bump limit into the page sort are edits of the community itself, which only its own node can make. `5chan board add` refuses such a community; `5chan board remove <publicKey>` deletes a board that ended up in this state.
 - **`publicKey` must match the directory name.** A directory whose `config.json` names another key, or does not load, is reported (`cannot load board directory ...` in the log, `FAILED:` on start, a warning in `5chan board list`) and skipped. The other boards run normally. `5chan board remove <directory name>` deletes such a directory.
 - 5chan only writes a board's `config.json` from a `5chan board` command. The running daemon never changes it.
 
