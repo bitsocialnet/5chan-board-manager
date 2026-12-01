@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import Logger, { type LogEntry } from '@pkcprotocol/pkc-logger'
 import { startBoardManagers } from './board-managers.js'
 import { loadConfig, saveBoardConfig, saveGlobalConfig } from './config-manager.js'
 import type { BoardManagerOptions, BoardManagerResult, MultiBoardConfig } from './types.js'
@@ -456,6 +457,143 @@ describe('startBoardManagers', () => {
 
       expect(stopA).toHaveBeenCalledOnce()
       expect(stopB).toHaveBeenCalledOnce()
+    })
+  })
+
+  describe('log tags', () => {
+    // The supervisor's lines about a board carry the same tags as the board's own lines, so a
+    // search for a board's public key also shows why it was stopped or failed to start.
+    let entries: LogEntry[]
+    let stopListening: () => void
+
+    beforeEach(() => {
+      Logger.enable('bitsocial:5chan-board-manager*')
+      entries = []
+      stopListening = Logger.addListener((entry) => { entries.push(entry) })
+    })
+
+    afterEach(() => {
+      stopListening()
+      Logger.disable()
+    })
+
+    const tagsOf = (text: string) => {
+      const matching = entries.filter((entry) => entry.msg.includes(text))
+      if (matching.length === 0) throw new Error(`no log line containing "${text}" in:\n${entries.map((e) => e.msg).join('\n')}`)
+      return matching.map((entry) => entry.tags)
+    }
+
+    it('tags start lines with the public key, the name not being known before a board has started', async () => {
+      mockStartBoardManager.mockResolvedValue({ name: 'a.bso', stop: makeStopFn() })
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+      await manager.stop()
+
+      expect(tagsOf('starting board manager for 12D3KooWabso')).toEqual([{ publicKey: '12D3KooWabso' }])
+    })
+
+    it('tags a start failure with the public key', async () => {
+      mockStartBoardManager
+        .mockResolvedValueOnce({ stop: makeStopFn() })
+        .mockRejectedValueOnce(new Error('RPC unavailable'))
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
+
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+      await manager.stop()
+
+      expect(tagsOf('failed to start board manager for 12D3KooWbbso')).toEqual([{ publicKey: '12D3KooWbbso' }])
+    })
+
+    it('tags the stop and restart lines of a changed board with its key and name, also when the restart fails', async () => {
+      mockStartBoardManager
+        .mockResolvedValueOnce({ name: 'a.bso', stop: vi.fn<() => Promise<void>>().mockRejectedValue(new Error('unsubscribe lost')) })
+        .mockRejectedValueOnce(new Error('RPC unavailable'))
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 400 })
+      await waitForReload(() => {
+        expect(manager.errors.get('12D3KooWabso')?.message).toBe('RPC unavailable')
+      })
+      await manager.stop()
+
+      const tagged = { publicKey: '12D3KooWabso', name: 'a.bso' }
+      expect(tagsOf('stopping board manager for changed board')).toEqual([tagged])
+      expect(tagsOf('failed to stop board manager for')).toEqual([tagged])
+      // The board is down by now: the name is the one its manager last reported
+      expect(tagsOf('starting board manager for changed board')).toEqual([tagged])
+      expect(tagsOf('failed to start board manager for')).toEqual([tagged])
+    })
+
+    it('drops the name from the lines of a running board that lost it', async () => {
+      const running: { name?: string; stop: () => Promise<void> } = { name: 'a.bso', stop: makeStopFn() }
+      mockStartBoardManager
+        .mockResolvedValueOnce(running)
+        .mockResolvedValue({ stop: makeStopFn() })
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      // A line about the running board, which remembers its name
+      rmSync(join(dir, 'boards', '12D3KooWbbso'), { recursive: true })
+      saveGlobalConfig(dir, { userAgent: 'first-change' })
+      await waitForReload(() => {
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(3)
+      })
+      expect(tagsOf('stopping board manager for changed board')).toEqual([{ publicKey: '12D3KooWabso', name: 'a.bso' }])
+
+      // Its replacement runs without a name: the community's name was removed
+      saveGlobalConfig(dir, { userAgent: 'second-change' })
+      await waitForReload(() => {
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(4)
+      })
+      await manager.stop()
+
+      expect(tagsOf('stopping board manager for changed board')).toEqual([
+        { publicKey: '12D3KooWabso', name: 'a.bso' },
+        { publicKey: '12D3KooWabso' },
+      ])
+    })
+
+    it('tags the lines of a removed board and of shutdown', async () => {
+      mockStartBoardManager
+        .mockResolvedValueOnce({ name: 'a.bso', stop: makeStopFn() })
+        .mockResolvedValueOnce({ stop: vi.fn<() => Promise<void>>().mockRejectedValue(new Error('cleanup fail')) })
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      rmSync(join(dir, 'boards', '12D3KooWabso'), { recursive: true })
+      await waitForReload(() => {
+        expect(manager.boardManagers.has('12D3KooWabso')).toBe(false)
+      })
+      await manager.stop()
+
+      expect(tagsOf('stopping board manager for removed board')).toEqual([{ publicKey: '12D3KooWabso', name: 'a.bso' }])
+      // A board without a name: no name tag, and never an empty one
+      expect(tagsOf('error stopping board manager for 12D3KooWbbso')).toEqual([{ publicKey: '12D3KooWbbso' }])
+    })
+
+    it('leaves lines that are not about one board untagged', async () => {
+      mockStartBoardManager.mockResolvedValue({ name: 'a.bso', stop: makeStopFn() })
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
+      await waitForReload(() => {
+        expect(manager.boardManagers.size).toBe(2)
+      })
+      await manager.stop()
+
+      expect(tagsOf('config reloaded:')).toEqual([{}])
     })
   })
 
