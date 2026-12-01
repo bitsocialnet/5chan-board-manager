@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.0...v0.3.1) (2026-12-01)
+
+### Features
+
+* **logging:** tag board and comment log lines, upgrade pkc-js to 0.0.167 ([#33](https://github.com/bitsocialnet/5chan-board-manager/issues/33)) ([7399416](https://github.com/bitsocialnet/5chan-board-manager/commit/7399416b0c9fa6704014b0f503d33f29ca657d7f)), closes [#24](https://github.com/bitsocialnet/5chan-board-manager/issues/24)
+
 ## [0.3.0](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.2.37...v0.3.0) (2026-12-01)
 
 ### ⚠ BREAKING CHANGES
