@@ -125,7 +125,7 @@ jobs:
         run: docker compose exec -T bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
 
       - name: Install active-page-sort (referenced by defaults preset)
-        run: docker compose exec -T bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+        run: docker compose exec -T bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
       - name: Create test community
         run: docker compose exec -T bitsocial bitsocial community create

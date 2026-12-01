@@ -137,7 +137,7 @@ docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocke
 # Install the bump-order page sort referenced by the default preset
 # (skip this only if you also remove the settings.pages posts entry from your
 # preset or always use --skip-apply-defaults):
-docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
 # Optional: install this before enabling the wordfilter preset example
 docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
@@ -166,7 +166,7 @@ docker compose up -d
 docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
 
 # Install the bump-order page sort referenced by the default preset
-docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
 # Optional: install this before enabling the wordfilter preset example
 docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
@@ -212,7 +212,7 @@ If you do not want this dependency, remove both `@bitsocial/spam-blocker-challen
 **You must also install the bump-order page sort** (bitsocial-cli 0.20.0 or newer, the board manager's minimum). The default preset names it in `settings.pages`, and the RPC server rejects `5chan board add --apply-defaults` with `ERR_RPC_CLIENT_PAGE_SORT_NAME_NOT_AVAILABLE_ON_SERVER` when it is missing:
 
 ```bash
-bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 ```
 
 Without it, remove the `@pkcprotocol/active-page-sort` entry from `settings.pages.posts` in your preset or use `--skip-apply-defaults`. The board then has no bump limit and no sage (see [Feature 2](#feature-2-bump-limit-and-sage)).
@@ -378,7 +378,7 @@ The bundled preset sets `settings.pages` (configurable page sorts, pkc-js 0.0.10
 - **replies**: `old` (thread view, oldest first, embedded) and `new` (board-view reply preview, fetched on demand). 5chan requests these keys and flattens them client-side, so they are not `oldFlat`/`newFlat`.
 - **Older 5chan clients**: 5chan v0.10.0 and older (desktop and Android builds not yet updated) fetch the posts `new` sort for the catalog's "creation date" option. To keep that option working for them, add `{ "name": "new" }` to `pages.posts` (not preloaded, so it costs no record bytes).
 
-Requires `bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7` on the bitsocial-cli instance (0.20.0 or newer), see [Installation](#installation).
+Requires `bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0` on the bitsocial-cli instance (0.20.0 or newer), see [Installation](#installation).
 
 Notes for operators:
 
@@ -1020,7 +1020,7 @@ To point the suite at an externally-running RPC instead (e.g. a long-lived docke
 PKC_RPC_WS_URL=ws://localhost:9138/YOUR-AUTH-KEY npm run test:e2e
 ```
 
-The in-process RPC server registers `@pkcprotocol/active-page-sort` (a devDependency) for the bump-limit tests; an external RPC server needs it installed (`bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7`).
+The in-process RPC server registers `@pkcprotocol/active-page-sort` (a devDependency) for the bump-limit tests; an external RPC server needs it installed (`bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0`).
 
 The in-process RPC server also has a test name resolver, so a test can give a community a `.bso` name. The named-board test is skipped against an external RPC server, which has no such resolver.
 
