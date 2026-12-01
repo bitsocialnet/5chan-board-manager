@@ -14,7 +14,7 @@
 //     watchdog for this). Passing `httpRoutersOptions: []` tells pkc-js the
 //     config is already correct, so the daemon stays up for the whole test run.
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import PKCRpc from '@pkcprotocol/pkc-js/rpc'
@@ -83,12 +83,27 @@ export default async function setup(): Promise<() => Promise<void>> {
 
   const kubo = await startKubo(kuboBinary, ipfsPath)
 
+  // Stands in for a name registry: `registerName()` in helpers.ts writes a name and the public
+  // key it belongs to into this file, which the resolver below reads.
+  const nameRegistryPath = join(dataPath, 'e2e-name-registry.json')
+  writeFileSync(nameRegistryPath, '{}')
+  process.env.E2E_NAME_REGISTRY = nameRegistryPath
+
   const server = await PKCRpc.PKCWsServer({
     port: E2E_RPC_PORT,
     pkcOptions: {
       dataPath,
       kuboRpcClientsOptions: [kubo.apiUrl],
       httpRoutersOptions: [],
+      nameResolvers: [{
+        key: 'e2e-hosted-names',
+        provider: 'in-process',
+        canResolve: ({ name }) => name.endsWith('.bso'),
+        resolve: async ({ name }) => {
+          const registry = JSON.parse(readFileSync(nameRegistryPath, 'utf8')) as Record<string, string>
+          return registry[name] ? { publicKey: registry[name] } : undefined
+        },
+      }],
       // Registered under its registry name, as `bitsocial page-sort install` does
       pageSorts: { '@pkcprotocol/active-page-sort': activePageSort },
     },

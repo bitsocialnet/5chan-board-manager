@@ -313,7 +313,7 @@ jobs:
             cat "/data/5chan/boards/${{ steps.community.outputs.address }}/config.json")
 
           echo "$BOARD_JSON" | jq .
-          echo "$BOARD_JSON" | jq -e '.address == "${{ steps.community.outputs.address }}"'
+          echo "$BOARD_JSON" | jq -e '.publicKey == "${{ steps.community.outputs.address }}"'
 
       - name: Verify board list
         run: |

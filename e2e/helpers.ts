@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import PKC from '@pkcprotocol/pkc-js'
@@ -9,6 +9,17 @@ export const RPC_URL = process.env.PKC_RPC_WS_URL ?? 'ws://localhost:9138'
 
 export async function createPkcRpc(): Promise<PKCInstance> {
   return PKC({ pkcRpcClientsOptions: [RPC_URL] })
+}
+
+/**
+ * Make a `.bso` name resolve to a community on the e2e RPC server, as registering the name
+ * would on a real registry. Only with the in-process server started by global-setup.ts.
+ */
+export function registerName(name: string, publicKey: string): void {
+  const registryPath = process.env.E2E_NAME_REGISTRY
+  if (!registryPath) throw new Error('registerName needs the in-process e2e RPC server')
+  const registry = JSON.parse(readFileSync(registryPath, 'utf8')) as Record<string, string>
+  writeFileSync(registryPath, JSON.stringify({ ...registry, [name]: publicKey }))
 }
 
 export async function createTestCommunity(pkc: PKCInstance): Promise<{ sub: Community; address: string }> {

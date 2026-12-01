@@ -1,7 +1,8 @@
 import { Args, Command, Flags } from '@oclif/core'
 import { createInterface } from 'node:readline/promises'
 import { loadConfig, saveBoardConfig } from '../../config-manager.js'
-import { validateBoardAddress } from '../../board-validator.js'
+import { resolveHostedCommunities } from '../../board-validator.js'
+import { migrateBoardLayoutIfNeeded } from '../../layout-migration.js'
 import { isNonExistentFlagsError } from '../../parse-utils.js'
 import {
   applyCommunityDefaultsToBoard,
@@ -18,6 +19,7 @@ import { DEFAULT_BUMP_LIMIT } from '../../defaults.js'
 import { withPresetBumpLimit } from '../../page-sorts.js'
 import type { BoardConfig } from '../../types.js'
 import { flattenPreset, formatPresetDisplay, openPresetInEditor, parsePresetJsonc } from '../../preset-editor.js'
+import { resolveRpcUrlForConfigDir } from '../../multi-config.js'
 
 type ApplyDefaultsDecision = 'apply' | 'skip' | 'interactive'
 
@@ -25,17 +27,21 @@ export default class BoardAdd extends Command {
   static override strict = false
 
   static override args = {
-    address: Args.string({
-      description: 'Board address(es) to add (one or more, space-separated)',
+    board: Args.string({
+      description: 'Name or public key of the board(s) to add (one or more, space-separated)',
       required: true,
     }),
   }
 
   static override description = `Add one or more boards to the config
 
-Multiple addresses may be supplied space-separated; the same defaults decision
-and preset are applied to each. All addresses are validated and checked for
-conflicts up front, so nothing is written if any address is invalid or already
+A board is given by its community's name or public key and is stored under the
+public key, in boards/<publicKey>/. bitsocial-cli must be running: it is asked
+which community the name belongs to.
+
+Multiple boards may be supplied space-separated; the same defaults decision
+and preset are applied to each. All of them are validated and checked for
+conflicts up front, so nothing is written if any is not hosted or already
 present.
 
 Preset defaults behavior:
@@ -67,9 +73,7 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
 
   static override flags = {
     'rpc-url': Flags.string({
-      description: 'PKC RPC WebSocket URL (for validation)',
-      env: 'PKC_RPC_WS_URL',
-      default: 'ws://localhost:9138',
+      description: 'PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then ws://localhost:9138)',
     }),
     'per-page': Flags.integer({
       description: 'Posts per page',
@@ -233,17 +237,36 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
       seen.add(address)
     }
 
-    for (const address of addresses) {
-      await validateBoardAddress(address, flags['rpc-url'])
-    }
+    const rpcUrl = resolveRpcUrlForConfigDir(configDir, flags['rpc-url'])
+    await migrateBoardLayoutIfNeeded(configDir, rpcUrl)
+
+    const communities = await resolveHostedCommunities(addresses, rpcUrl)
+    const seenKeys = new Map<string, string>()
+    communities.forEach((community, index) => {
+      const other = seenKeys.get(community.publicKey)
+      if (other !== undefined) {
+        this.error(`"${other}" and "${addresses[index]}" are the same community`)
+      }
+      seenKeys.set(community.publicKey, addresses[index]!)
+    })
 
     const config = loadConfig(configDir)
-    const existingAddresses = new Set(config.boards.map((b) => b.address))
-    const conflicts = addresses.filter((a) => existingAddresses.has(a))
+    const existingKeys = new Set(config.boards.map((b) => b.publicKey))
+    const conflicts = addresses.filter((_, index) => existingKeys.has(communities[index]!.publicKey))
     if (conflicts.length > 0) {
       const list = conflicts.map((a) => `"${a}"`).join(', ')
       const verb = conflicts.length === 1 ? 'already exists' : 'already exist'
       this.error(`Board ${list} ${verb} in config`)
+    }
+
+    // A directory that exists but does not load is not in `config.boards`. Adding its community
+    // would write a new config over it and keep the state beside it.
+    for (const [index, address] of addresses.entries()) {
+      const publicKey = communities[index]!.publicKey
+      const invalid = config.invalidBoards?.find((entry) => entry.dirName === publicKey)
+      if (invalid) {
+        this.error(`Board "${address}" already has a directory that does not load: ${invalid.error.message}. Fix its config.json, or remove it with "5chan board remove ${publicKey}", then add it again`)
+      }
     }
 
     const basePresetRaw = loadCommunityDefaultsPresetRaw(
@@ -268,7 +291,8 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
       preset = result === 'skip' ? undefined : result
     }
 
-    for (const address of addresses) {
+    for (const [index, address] of addresses.entries()) {
+      const community = communities[index]!
       if (preset) {
         // Resolved the same way the board manager will resolve it from the saved config
         const bumpLimit = flags['bump-limit']
@@ -276,8 +300,8 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
           ?? config.defaults?.bumpLimit
           ?? DEFAULT_BUMP_LIMIT
         const applyResult = await applyCommunityDefaultsToBoard(
-          address,
-          flags['rpc-url'],
+          community.publicKey,
+          rpcUrl,
           withPresetBumpLimit(preset, bumpLimit),
         )
         if (applyResult.applied) {
@@ -291,7 +315,7 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
         this.log(`Skipped applying preset defaults to "${address}"`)
       }
 
-      const board: BoardConfig = { address }
+      const board: BoardConfig = { publicKey: community.publicKey }
       if (preset) {
         const boardManagerDefaults = preset.boardManagerSettings
         if (boardManagerDefaults.perPage !== undefined) board.perPage = boardManagerDefaults.perPage

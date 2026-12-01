@@ -1,8 +1,8 @@
 import { connectToPkcRpc, watchRpcDisconnect } from './pkc-rpc.js'
-import { isHostedCommunity } from './communities.js'
+import { hostedCommunityByPublicKey } from './communities.js'
 import Logger from '@pkcprotocol/pkc-logger'
 import { closeSync, openSync, utimesSync } from 'node:fs'
-import { join, dirname } from 'node:path'
+import { join } from 'node:path'
 import { loadState, saveState, acquireLock } from './state.js'
 import { DEFAULT_BUMP_LIMIT } from './defaults.js'
 import { ACTIVE_PAGE_SORT_NAME, runsActivePageSort, withActivePageSortBumpLimit } from './page-sorts.js'
@@ -78,7 +78,12 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     archivePurgeSeconds = DEFAULTS.archivePurgeSeconds,
   } = options
 
-  let communityAddress = options.communityAddress
+  const communityPublicKey = options.communityPublicKey
+  // What the board is called in log lines: the community's name when it has one, its public key
+  // otherwise. The RPC node owns the name, so this follows it and is never written to the
+  // board's config. Moderations are addressed to the public key, the board's identity, not to
+  // this (pkc-js accepts either, see e2e/moderation-addressing.e2e.test.ts).
+  let communityAddress = communityPublicKey
 
   const moderationReasons: Required<Omit<ModerationReasons, DeprecatedModerationReason>> = {
     archiveCapacity: options.moderationReasons?.archiveCapacity ?? DEFAULTS.moderationReasons.archiveCapacity,
@@ -88,12 +93,12 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
   for (const key of DEPRECATED_MODERATION_REASONS) {
     if (options.moderationReasons?.[key] !== undefined) {
-      log.error(`moderationReasons.${key} is deprecated and ignored for ${options.communityAddress}: threads at the bump limit are no longer archived or locked, they sink in ${ACTIVE_PAGE_SORT_NAME}'s bump order`)
+      log.error(`moderationReasons.${key} is deprecated and ignored for ${communityAddress}: threads at the bump limit are no longer archived or locked, they sink in ${ACTIVE_PAGE_SORT_NAME}'s bump order`)
     }
   }
 
   const maxThreads = perPage * pages
-  let statePath = join(options.boardDir, 'state.json')
+  const statePath = join(options.boardDir, 'state.json')
 
   let fileLock: FileLock
   try {
@@ -143,15 +148,22 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     throw error
   }
 
+  // Only a community hosted by the RPC node can be managed: granting the manager's signer its
+  // moderator role and writing the bump limit into the page sort are edits of the community
+  // itself, which no role can make from another node.
+  // The RPC URL stays out of the error: its path can hold the auth key.
+  const hosted = hostedCommunityByPublicKey(pkc, communityPublicKey)
+  if (hosted === undefined) {
+    return failStartup(new Error(
+      `Community ${communityPublicKey} is not hosted by the RPC node. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove ${communityPublicKey}".`
+    ))
+  }
+  communityAddress = hosted.address
+
   async function ensureModRole(community: Community, signerAddress: string): Promise<void> {
     const roles = community.roles ?? {}
     if (roles[signerAddress]?.role === 'moderator' || roles[signerAddress]?.role === 'admin' || roles[signerAddress]?.role === 'owner') {
       return
-    }
-    if (!isHostedCommunity(pkc, communityAddress)) {
-      throw new Error(
-        `Signer ${signerAddress} does not have a moderator role on remote community ${communityAddress}. Ask the community owner to add this address as a moderator.`
-      )
     }
     log(`adding moderator role for ${signerAddress} on ${communityAddress}`)
     await community.edit({
@@ -163,62 +175,15 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
 
   async function getOrCreateSigner(): Promise<Signer> {
-    if (state.signers[communityAddress]) {
-      return pkc.createSigner({ privateKey: state.signers[communityAddress].privateKey, type: 'ed25519' })
+    const saved = state.signers[communityPublicKey]
+    if (saved) {
+      return pkc.createSigner({ privateKey: saved.privateKey, type: 'ed25519' })
     }
     log(`creating new signer for ${communityAddress}`)
     const signer = await pkc.createSigner()
-    state.signers[communityAddress] = { privateKey: signer.privateKey }
+    state.signers[communityPublicKey] = { privateKey: signer.privateKey }
     saveState(statePath, state)
     return signer
-  }
-
-  async function migrateAddress(newAddress: string): Promise<void> {
-    const oldAddress = communityAddress
-    const oldStatePath = statePath
-
-    log(`address changed: ${oldAddress} → ${newAddress}, migrating state`)
-
-    // Migrate signer key in memory
-    if (state.signers[oldAddress]) {
-      state.signers[newAddress] = state.signers[oldAddress]
-      delete state.signers[oldAddress]
-    }
-
-    // Release old lock
-    await fileLock.release()
-
-    // Save state with migrated signers to current path (directory still has old name)
-    saveState(statePath, state)
-
-    // Notify caller — renames boards/{oldAddress}/ to boards/{newAddress}/
-    options.onAddressChange?.(oldAddress, newAddress)
-
-    // Compute new paths (directory has been renamed by onAddressChange)
-    const boardsParentDir = dirname(options.boardDir)
-    const newStatePath = join(boardsParentDir, newAddress, 'state.json')
-
-    // Acquire lock on new path
-    try {
-      fileLock = await acquireLock(newStatePath)
-    } catch (err) {
-      // Rollback: rename directory back, restore signer key, re-lock
-      log.error(`failed to acquire lock on new state path ${newStatePath}: ${err}`)
-      try { options.onAddressChange?.(newAddress, oldAddress) } catch {}
-      if (state.signers[newAddress]) {
-        state.signers[oldAddress] = state.signers[newAddress]
-        delete state.signers[newAddress]
-      }
-      fileLock = await acquireLock(oldStatePath)
-      saveState(oldStatePath, state)
-      throw err
-    }
-
-    // Update mutable references
-    communityAddress = newAddress
-    statePath = newStatePath
-
-    log(`address migration complete: ${oldAddress} → ${newAddress}`)
   }
 
   async function archiveThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
@@ -226,7 +191,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     const mod = await pkc.createCommentModeration({
       commentCid,
       commentModeration: { archived: true, reason },
-      communityAddress,
+      communityPublicKey,
       signer,
     })
     await mod.publish()
@@ -239,7 +204,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     const mod = await pkc.createCommentModeration({
       commentCid,
       commentModeration: { purged: true, reason },
-      communityAddress,
+      communityPublicKey,
       signer,
     })
     await mod.publish()
@@ -252,7 +217,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     const mod = await pkc.createCommentModeration({
       commentCid,
       commentModeration: { purged: true, reason },
-      communityAddress,
+      communityPublicKey,
       signer,
     })
     await mod.publish()
@@ -365,19 +330,8 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   async function syncBumpLimit(community: Community): Promise<void> {
     if (!bumpLimitSyncPending) return
     const settings = community.settings
-    if (settings === undefined) {
-      // A board hosted by this RPC server loads its settings with its first updates; a remote
-      // board never shares them, so only its published sort can be checked.
-      if (isHostedCommunity(pkc, communityAddress)) return
-      bumpLimitSyncPending = false
-      const published = community.pageSorts?.posts?.active
-      if (published?.name !== ACTIVE_PAGE_SORT_NAME) {
-        log(`bumpLimit=${bumpLimit} has no effect: ${communityAddress} does not run ${ACTIVE_PAGE_SORT_NAME}`)
-      } else if (published.publicOptions?.bumpLimit !== String(bumpLimit)) {
-        log.error(`bump limit mismatch on remote board ${communityAddress}: configured ${bumpLimit}, ${ACTIVE_PAGE_SORT_NAME} has ${published.publicOptions?.bumpLimit ?? 'none'}; only the board owner can change it`)
-      }
-      return
-    }
+    // The RPC node sends the settings of a community it hosts with its first updates
+    if (settings === undefined) return
     bumpLimitSyncPending = false
 
     if (!runsActivePageSort(settings)) {
@@ -520,10 +474,16 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   let community: Community
   try {
     const signer = await getOrCreateSigner()
-    community = await pkc.getCommunity({ address: communityAddress })
+    community = await pkc.getCommunity({ publicKey: communityPublicKey })
+    if (community.address) communityAddress = community.address
     await ensureModRole(community, signer.address)
   } catch (error) {
     return failStartup(error)
+  }
+
+  function noteRename(newAddress: string): void {
+    log(`community ${communityPublicKey} is now addressed as ${newAddress} (was ${communityAddress})`)
+    communityAddress = newAddress
   }
 
   let updateRunning = false
@@ -553,14 +513,6 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     const run = async (): Promise<void> => {
       try {
         await withWorkLock(async () => {
-          // Detect address change (e.g., hash → named address via bitsocial-cli)
-          if (community.address && community.address !== communityAddress) {
-            try {
-              await migrateAddress(community.address)
-            } catch (err) {
-              log.error(`address migration failed: ${err}`)
-            }
-          }
           await syncBumpLimit(community)
           const signer = await getOrCreateSigner()
           await handleUpdate(community, signer)
@@ -588,6 +540,57 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     return failStartup(error)
   }
   log(`board manager running for ${communityAddress}`)
+
+  // A rename (a board that gets a name through bitsocial-cli, or a new one) changes nothing on
+  // disk: the board is stored under its public key. But pkc-js ties a loaded community to the
+  // name it had when it was loaded and refuses every later record that claims another name, so
+  // the instance in hand goes silent, even though it was loaded by key (pkcprotocol/pkc-js#634).
+  // Load the community again, by key, when the RPC node reports the rename.
+  const renameRetryIntervalMs = options.renameRetryIntervalMs ?? 30_000
+  let renameRetryTimer: NodeJS.Timeout | undefined
+
+  // A failed reload leaves no community receiving updates, so it is tried again until it works:
+  // no later event would do it, the RPC node reports a rename once.
+  function reloadRenamedCommunity(hostedAddress: string): void {
+    void withWorkLock(async () => {
+      if (stopped) return
+      log(`loading community ${communityPublicKey} again as ${hostedAddress}: the one loaded before the rename receives no more updates`)
+      const renamed = community
+      renamed.removeListener('update', updateHandler)
+      await renamed.stop?.().catch((err: unknown) => {
+        log.error(`failed to stop the updates of ${communityPublicKey} under its previous name: ${err}`)
+      })
+      community = await pkc.getCommunity({ publicKey: communityPublicKey })
+      community.on('update', updateHandler)
+      await community.update()
+      log(`community ${communityPublicKey} loaded again as ${hostedAddress}, moderation continues`)
+      // A retry left by an earlier reload that failed would stop and reload this working one
+      clearTimeout(renameRetryTimer)
+      renameRetryTimer = undefined
+    }).catch((err: unknown) => {
+      if (stopped) return
+      log.error(`failed to follow the rename of ${communityPublicKey} to ${hostedAddress}, it is not moderated until this works, trying again in ${Math.round(renameRetryIntervalMs / 1000)}s: ${err}`)
+      clearTimeout(renameRetryTimer)
+      renameRetryTimer = setTimeout(() => {
+        renameRetryTimer = undefined
+        if (!stopped) reloadRenamedCommunity(communityAddress)
+      }, renameRetryIntervalMs)
+      renameRetryTimer.unref()
+    })
+  }
+
+  const onCommunitiesChange = (): void => {
+    const hostedAddress = hostedCommunityByPublicKey(pkc, communityPublicKey)?.address
+    if (stopped || hostedAddress === undefined || hostedAddress === communityAddress) return
+    noteRename(hostedAddress)
+    // A retry still waiting was for the previous name
+    clearTimeout(renameRetryTimer)
+    renameRetryTimer = undefined
+    reloadRenamedCommunity(hostedAddress)
+  }
+  pkc.on('communitieschange', onCommunitiesChange)
+  // A rename between loading the community and adding this listener is not reported again
+  onCommunitiesChange()
 
   // Archiving reacts to board activity, but purging is purely time-based: once a
   // thread has been archived, nothing else needs to happen for its retention to
@@ -663,6 +666,8 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       stopped = true
       if (purgeSweepInterval) clearInterval(purgeSweepInterval)
       if (heartbeatInterval) clearInterval(heartbeatInterval)
+      pkc.removeListener('communitieschange', onCommunitiesChange)
+      clearTimeout(renameRetryTimer)
       community.removeListener('update', updateHandler)
       // Clearing the timers only stops future ticks. An update or sweep already
       // inside publish() would otherwise resume after the lock is released and

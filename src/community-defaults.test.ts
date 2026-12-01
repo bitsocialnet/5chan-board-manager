@@ -504,7 +504,7 @@ describe('applyCommunityDefaultsToBoard', () => {
     const instance = createMockPKCInstance(community)
     mockConnect.mockResolvedValue(instance)
 
-    const result = await applyCommunityDefaultsToBoard('board.bso', 'ws://localhost:9138', {
+    const result = await applyCommunityDefaultsToBoard('12D3KooWBoardKey', 'ws://localhost:9138', {
       boardSettings: {
         features: { noUpvotes: true, noDownvotes: true },
         settings: { fetchThumbnailUrls: false },
@@ -514,6 +514,8 @@ describe('applyCommunityDefaultsToBoard', () => {
 
     expect(result.applied).toBe(true)
     expect(result.changedFields).toEqual(['features', 'settings'])
+    // By key, the board's identity: a name could point at another community by now
+    expect(instance.getCommunity).toHaveBeenCalledWith({ publicKey: '12D3KooWBoardKey' })
     expect(community.edit).toHaveBeenCalledWith({
       features: { noDownvotes: true },
       settings: { fetchThumbnailUrls: false },

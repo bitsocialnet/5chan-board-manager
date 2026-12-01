@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { validateBoardAddress } from './board-validator.js'
+import { resolveConfiguredBoard, resolveHostedCommunities, withPkcRpc } from './board-validator.js'
 import type { PKCInstance } from './types.js'
 
 vi.mock('./pkc-rpc.js', () => ({
@@ -23,7 +23,7 @@ function mockPKCInstance(communities: string[], destroy: () => Promise<void>): P
   return { communities: communities.map((address) => entry(address)), destroy } as unknown as PKCInstance
 }
 
-describe('validateBoardAddress', () => {
+describe('resolveHostedCommunities', () => {
   const mockDestroy = vi.fn<() => Promise<void>>().mockResolvedValue(undefined)
 
   beforeEach(() => {
@@ -31,84 +31,121 @@ describe('validateBoardAddress', () => {
     mockDestroy.mockClear()
   })
 
-  it('succeeds when address is in communities list', async () => {
+  it('returns the hosted community for each name, in order', async () => {
     mockConnect.mockResolvedValue(mockPKCInstance(['board.bso', 'other.bso'], mockDestroy))
 
-    await expect(validateBoardAddress('board.bso', 'ws://localhost:9138')).resolves.toBeUndefined()
+    const hosted = await resolveHostedCommunities(['other.bso', 'board.bso'], 'ws://localhost:9138')
+
+    expect(hosted.map((community) => community.publicKey)).toEqual(['other.bso-key', 'board.bso-key'])
     expect(mockDestroy).toHaveBeenCalledOnce()
   })
 
-  it('throws when address is not in communities list', async () => {
-    mockConnect.mockResolvedValue(mockPKCInstance(['other.bso', 'another.bso'], mockDestroy))
+  it('finds a named community by its public key too, as the same community', async () => {
+    mockConnect.mockResolvedValue(mockPKCInstance(['board.bso'], mockDestroy))
 
-    await expect(validateBoardAddress('missing.bso', 'ws://localhost:9138'))
-      .rejects.toThrow('Community "missing.bso" not found')
-    expect(mockDestroy).toHaveBeenCalledOnce()
+    const [byName, byKey] = await resolveHostedCommunities(['board.bso', 'board.bso-key'], 'ws://localhost:9138')
+
+    expect(byKey).toBe(byName)
   })
 
-  it('lists available communities in error message', async () => {
+  it('finds an unnamed community by its public key', async () => {
+    mockConnect.mockResolvedValue(mockPKCInstance(['12D3KooWkey'], mockDestroy))
+
+    const [hosted] = await resolveHostedCommunities(['12D3KooWkey-key'], 'ws://localhost:9138')
+
+    expect(hosted).toMatchObject({ publicKey: '12D3KooWkey-key', address: '12D3KooWkey-key' })
+    expect(hosted).not.toHaveProperty('name')
+  })
+
+  it('throws when a community is not hosted, listing the ones that are', async () => {
     mockConnect.mockResolvedValue(mockPKCInstance(['a.bso', 'b.bso'], mockDestroy))
 
-    await expect(validateBoardAddress('missing.bso', 'ws://localhost:9138'))
-      .rejects.toThrow('Available communities: a.bso, b.bso')
+    await expect(resolveHostedCommunities(['a.bso', 'missing.bso'], 'ws://localhost:9138'))
+      .rejects.toThrow('Community "missing.bso" not found on the RPC node. Available communities: a.bso, b.bso')
+    expect(mockDestroy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the RPC URL, whose path can hold the auth key, out of the error', async () => {
+    mockConnect.mockResolvedValue(mockPKCInstance(['a.bso'], mockDestroy))
+
+    const error = await resolveHostedCommunities(['missing.bso'], 'ws://localhost:9138/secret-auth-key').catch((err: Error) => err)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).not.toContain('secret-auth-key')
+  })
+
+  it('returns the result when closing the RPC connection fails', async () => {
+    const failingDestroy = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('RPC went away'))
+    mockConnect.mockResolvedValue(mockPKCInstance(['a.bso'], failingDestroy))
+
+    const [hosted] = await resolveHostedCommunities(['a.bso'], 'ws://localhost:9138')
+
+    expect(hosted.address).toBe('a.bso')
+    expect(failingDestroy).toHaveBeenCalledOnce()
+  })
+
+  it('does not wait for an RPC connection that never finishes closing', async () => {
+    const hangingDestroy = vi.fn(() => new Promise<void>(() => {}))
+    mockConnect.mockResolvedValue(mockPKCInstance(['a.bso'], hangingDestroy))
+
+    const [hosted] = await resolveHostedCommunities(['a.bso'], 'ws://localhost:9138')
+
+    expect(hosted.address).toBe('a.bso')
   })
 
   it('shows "no communities available" when list is empty', async () => {
     mockConnect.mockResolvedValue(mockPKCInstance([], mockDestroy))
 
-    await expect(validateBoardAddress('missing.bso', 'ws://localhost:9138'))
+    await expect(resolveHostedCommunities(['missing.bso'], 'ws://localhost:9138'))
       .rejects.toThrow('No communities available on this node')
   })
 
-  it('finds an unnamed board by its public key (pkc-js#460 entries)', async () => {
-    const keyOnly = entry('12D3KooWkey', '12D3KooWkey')
-    const named = entry('board.bso', '12D3KooWnamed')
-    mockConnect.mockResolvedValue({ communities: [keyOnly, named], destroy: mockDestroy } as unknown as PKCInstance)
-
-    await expect(validateBoardAddress('12D3KooWkey', 'ws://localhost:9138')).resolves.toBeUndefined()
-    await expect(validateBoardAddress('board.bso', 'ws://localhost:9138')).resolves.toBeUndefined()
-  })
-
-  it('does not accept a named board by its public key, so it cannot be added twice', async () => {
-    const named = entry('board.bso', '12D3KooWnamed')
-    mockConnect.mockResolvedValue({ communities: [named], destroy: mockDestroy } as unknown as PKCInstance)
-
-    await expect(validateBoardAddress('12D3KooWnamed', 'ws://localhost:9138'))
-      .rejects.toThrow('Community "12D3KooWnamed" not found')
-  })
-
-  it('does not match an entry on a field other than its address or key', async () => {
-    mockConnect.mockResolvedValue({
-      communities: [{ name: 'board.bso', publicKey: 'key', address: 'board.bso', started: false }],
-      destroy: mockDestroy,
-    } as unknown as PKCInstance)
-
-    await expect(validateBoardAddress('true', 'ws://localhost:9138')).rejects.toThrow('Available communities: board.bso')
-  })
-
-  it('includes RPC URL in error message', async () => {
-    mockConnect.mockResolvedValue(mockPKCInstance([], mockDestroy))
-
-    await expect(validateBoardAddress('x.bso', 'ws://custom:9138'))
-      .rejects.toThrow('ws://custom:9138')
-  })
-
-  it('passes correct RPC URL to connectToPkcRpc', async () => {
+  it('does not match an entry on a field other than its name, address or key', async () => {
     mockConnect.mockResolvedValue(mockPKCInstance(['board.bso'], mockDestroy))
 
-    await validateBoardAddress('board.bso', 'ws://test:9138')
+    await expect(resolveHostedCommunities(['true'], 'ws://localhost:9138')).rejects.toThrow('Available communities: board.bso')
+  })
+
+  it('passes the RPC URL to connectToPkcRpc', async () => {
+    mockConnect.mockResolvedValue(mockPKCInstance(['board.bso'], mockDestroy))
+
+    await resolveHostedCommunities(['board.bso'], 'ws://test:9138')
 
     expect(mockConnect).toHaveBeenCalledWith('ws://test:9138')
   })
+})
 
-  it('destroys PKC instance even when validation fails', async () => {
-    mockConnect.mockResolvedValue(mockPKCInstance([], mockDestroy))
+describe('withPkcRpc', () => {
+  it('says bitsocial-cli must be running when the node cannot be reached, without the URL', async () => {
+    mockConnect.mockReset()
+    mockConnect.mockRejectedValue(new Error('RPC startup timed out after 30 seconds'))
 
-    try {
-      await validateBoardAddress('x.bso', 'ws://localhost:9138')
-    } catch {
-      // expected
-    }
-    expect(mockDestroy).toHaveBeenCalledOnce()
+    const failure = await withPkcRpc('ws://localhost:9138/secret-auth-key', () => 'unreached').catch((err: Error) => err)
+
+    expect(failure).toBeInstanceOf(Error)
+    expect((failure as Error).message).toBe('Cannot reach the PKC RPC node, bitsocial-cli must be running: RPC startup timed out after 30 seconds')
+    expect((failure as Error).message).not.toContain('secret-auth-key')
+  })
+})
+
+describe('resolveConfiguredBoard', () => {
+  const pkc = mockPKCInstance(['board.bso', 'unconfigured.bso'], async () => {})
+  const config = { boards: [{ publicKey: 'board.bso-key' }, { publicKey: '12D3KooWremote' }] }
+
+  it('finds a configured board by name and by public key', () => {
+    expect(resolveConfiguredBoard(pkc, config, 'board.bso')).toBe('board.bso-key')
+    expect(resolveConfiguredBoard(pkc, config, 'board.bso-key')).toBe('board.bso-key')
+  })
+
+  it('finds a board whose community the node does not host by its key', () => {
+    expect(resolveConfiguredBoard(pkc, config, '12D3KooWremote')).toBe('12D3KooWremote')
+  })
+
+  it('refuses a hosted community that is not a configured board', () => {
+    expect(() => resolveConfiguredBoard(pkc, config, 'unconfigured.bso')).toThrow('Board "unconfigured.bso" not found in config')
+  })
+
+  it('refuses something that is neither', () => {
+    expect(() => resolveConfiguredBoard(pkc, config, 'nothing.bso')).toThrow('Board "nothing.bso" not found in config')
   })
 })
