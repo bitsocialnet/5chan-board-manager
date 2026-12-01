@@ -1,5 +1,97 @@
 # Changelog
 
+## [0.3.0](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.2.37...v0.3.0) (2026-12-01)
+
+### ⚠ BREAKING CHANGES
+
+* **boards:** the config directory is converted to boards/<publicKey>/
+on the first start after upgrading, which needs bitsocial-cli reachable.
+A 0.2.x version does not find the boards of a converted directory.
+"5chan board list" prints "name<TAB>publicKey" per board, and board
+list, edit and remove now need the RPC node.
+
+* fix(boards): address review findings on the public-key layout
+
+- a running board whose config becomes unreadable stays in the stored
+  config. It was dropped, so fixing the file started a second manager
+  beside the one still holding the board's lock, and deleting the
+  directory never stopped the board
+- board remove deletes a directory that does not load, by its directory
+  name. It could only name boards that load
+- the conversion refuses a publicKey that is not a key before using it
+  as a directory name, so a hand-written "../x" cannot move a board out
+  of boards/
+
+* feat(boards): log each step of following a rename, test how moderations are addressed
+
+- the worker logs that it loads the community again after a rename, and
+  that moderation continues, beside the existing rename and failure lines
+- e2e: a moderation addressed by public key, by key and name, and by
+  name alone is accepted on a named community
+- correct the comment that said a moderation addressed to a name does
+  not arrive: it does. The board manager addresses by public key because
+  that is the board's identity
+
+* docs(boards): reference the pkc-js issue behind the reload after a rename
+
+* feat(boards)!: refuse to start a board on a community the node does not host
+
+A moderator role covers archive and purge moderations, but not the rest of
+what the board manager does: granting its signer the role and writing the
+bump limit into the page sort are edits of the community itself, which only
+the node hosting it can make. Such a board ran with a bump limit that did
+nothing and only logged the mismatch.
+
+It now fails to start with an error naming the community and the RPC node;
+the other boards start normally. The branches that handled a non-hosted
+community are removed.
+
+* fix(boards): address the second round of review findings on the public-key layout
+
+- A reload that fails after a rename is tried again every 30s until the
+  community loads; it used to be logged once and the board stayed
+  unmoderated until a restart.
+- The RPC URL, whose path can hold the auth key, is no longer part of the
+  'not hosted' and 'not found on the RPC node' errors.
+- Closing the RPC connection after a board command no longer replaces the
+  command's result when it fails, or holds it up when it hangs.
+- The layout conversion takes a lock, so a start and a board command
+  running at once cannot each apply a plan the other made stale.
+- A legacy state.json that does not parse no longer stops the conversion:
+  the board manager read such a file as an empty state, and still does.
+- The error for a board whose name does not resolve no longer advises
+  removing its directory, which holds the moderator key.
+- A board that failed to start, whose config was unreadable in between, is
+  started once the config is fixed.
+- A board kept running through a change of the global settings is
+  restarted with them once its config is readable again.
+- board add reads rpcUrl from global.json like the other commands, and
+  applies the preset to the community by its public key.
+
+* fix(boards): keep board add and the conversion from writing a wrong config
+
+- board add refuses a community whose directory exists but does not load,
+  instead of writing a new config over it beside the state it holds.
+- The conversion drops a publicKey a legacy config already had: the
+  directory is named after the key the RPC node gave, and a stale key in
+  the config made the converted board fail to load.
+
+* fix(boards): close two gaps in following a rename
+
+- A rename between loading the community and listening for renames is now
+  noticed: the RPC node reports it once, so the board was left on an
+  instance that receives no updates until a restart.
+- A retry left by a reload that failed is cancelled when a later reload
+  works, instead of stopping and reloading the working community.
+
+The error for a legacy board whose name does not resolve now also says to
+rename its signer key in state.json, which the conversion looks up by the
+board's address.
+
+### Features
+
+* **boards:** store boards under the community public key ([#32](https://github.com/bitsocialnet/5chan-board-manager/issues/32)) ([3773cfb](https://github.com/bitsocialnet/5chan-board-manager/commit/3773cfbc3658b577554d4f3bc74b552c7adb335d)), closes [#30](https://github.com/bitsocialnet/5chan-board-manager/issues/30)
+
 ## [0.2.37](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.2.36...v0.2.37) (2026-11-26)
 
 ### Bug Fixes

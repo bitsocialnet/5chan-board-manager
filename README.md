@@ -406,27 +406,27 @@ docker compose exec bitsocial bitsocial community edit <board-address> -f /tmp/p
 ## Commands
 
 <!-- commands -->
-* [`5chan board add ADDRESS`](#5chan-board-add-address)
-* [`5chan board edit ADDRESS`](#5chan-board-edit-address)
+* [`5chan board add BOARD`](#5chan-board-add-board)
+* [`5chan board edit BOARD`](#5chan-board-edit-board)
 * [`5chan board list`](#5chan-board-list)
-* [`5chan board remove ADDRESS`](#5chan-board-remove-address)
+* [`5chan board remove BOARD`](#5chan-board-remove-board)
 * [`5chan defaults set`](#5chan-defaults-set)
 * [`5chan help [COMMAND]`](#5chan-help-command)
 * [`5chan logs`](#5chan-logs)
 * [`5chan start`](#5chan-start)
 
-## `5chan board add ADDRESS`
+## `5chan board add BOARD`
 
 Add one or more boards to the config
 
 ```
 USAGE
-  $ 5chan board add ADDRESS... [--rpc-url <value>] [--per-page <value>] [--pages <value>] [--bump-limit
-    <value>] [--archive-purge-seconds <value>] [--apply-defaults] [--skip-apply-defaults] [--interactive-apply-defaults]
+  $ 5chan board add BOARD... [--rpc-url <value>] [--per-page <value>] [--pages <value>] [--bump-limit <value>]
+    [--archive-purge-seconds <value>] [--apply-defaults] [--skip-apply-defaults] [--interactive-apply-defaults]
     [--defaults-preset <value>]
 
 ARGUMENTS
-  ADDRESS...  Board address(es) to add (one or more, space-separated)
+  BOARD...  Name or public key of the board(s) to add (one or more, space-separated)
 
 FLAGS
   --apply-defaults                 Apply preset defaults silently (no prompts)
@@ -443,9 +443,13 @@ FLAGS
 DESCRIPTION
   Add one or more boards to the config
 
-  Multiple addresses may be supplied space-separated; the same defaults decision
-  and preset are applied to each. All addresses are validated and checked for
-  conflicts up front, so nothing is written if any address is invalid or already
+  A board is given by its community's name or public key and is stored under the
+  public key, in boards/<publicKey>/. bitsocial-cli must be running: it is asked
+  which community the name belongs to.
+
+  Multiple boards may be supplied space-separated; the same defaults decision
+  and preset are applied to each. All of them are validated and checked for
+  conflicts up front, so nothing is written if any is not hosted or already
   present.
 
   Preset defaults behavior:
@@ -484,19 +488,19 @@ EXAMPLES
   $ 5chan board add my-board.bso --apply-defaults --defaults-preset ./my-preset.json
 ```
 
-_See code: [src/commands/board/add.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.37/src/commands/board/add.ts)_
+_See code: [src/commands/board/add.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.0/src/commands/board/add.ts)_
 
-## `5chan board edit ADDRESS`
+## `5chan board edit BOARD`
 
 Edit 5chan settings for an existing board
 
 ```
 USAGE
-  $ 5chan board edit ADDRESS [-i | --per-page <value> | --pages <value> | --bump-limit <value> |
-    --archive-purge-seconds <value> | --reset <value>]
+  $ 5chan board edit BOARD [--rpc-url <value>] [-i | --per-page <value> | --pages <value> | --bump-limit <value>
+    | --archive-purge-seconds <value> | --reset <value>]
 
 ARGUMENTS
-  ADDRESS  Board address to edit
+  BOARD  Name or public key of the board to edit
 
 FLAGS
   -i, --interactive                    Open the board config in $EDITOR for interactive editing
@@ -506,11 +510,15 @@ FLAGS
       --per-page=<value>               Posts per page
       --reset=<value>                  Comma-separated fields to reset to defaults (per-page, pages, bump-limit,
                                        archive-purge-seconds, moderation-reasons)
+      --rpc-url=<value>                PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                                       ws://localhost:9138)
 
 DESCRIPTION
   Edit 5chan settings for an existing board
 
   This command configures how 5chan manages the board (pagination, bump limits, archiving).
+  The board is given by its community's name or public key. bitsocial-cli must be running:
+  it is asked which community a name belongs to.
   Use --interactive (-i) to open the board config in $EDITOR for direct viewing/editing.
   To edit board settings (title, description, rules, etc.), use a WebUI or bitsocial-cli:
   https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address
@@ -531,44 +539,61 @@ EXAMPLES
   $ 5chan board edit random.bso -i
 ```
 
-_See code: [src/commands/board/edit.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.37/src/commands/board/edit.ts)_
+_See code: [src/commands/board/edit.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.0/src/commands/board/edit.ts)_
 
 ## `5chan board list`
 
-List all board addresses
+List the configured boards
 
 ```
 USAGE
-  $ 5chan board list
+  $ 5chan board list [--rpc-url <value>]
+
+FLAGS
+  --rpc-url=<value>  PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                     ws://localhost:9138)
 
 DESCRIPTION
-  List all board addresses
+  List the configured boards
+
+  Prints one board per line: its name, then its public key. The name is read from
+  bitsocial-cli, which must be running; a board without a name shows "-".
 
 EXAMPLES
   $ 5chan board list
 ```
 
-_See code: [src/commands/board/list.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.37/src/commands/board/list.ts)_
+_See code: [src/commands/board/list.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.0/src/commands/board/list.ts)_
 
-## `5chan board remove ADDRESS`
+## `5chan board remove BOARD`
 
 Remove a board from the config
 
 ```
 USAGE
-  $ 5chan board remove ADDRESS
+  $ 5chan board remove BOARD [--rpc-url <value>]
 
 ARGUMENTS
-  ADDRESS  Community address to remove
+  BOARD  Name or public key of the board to remove
+
+FLAGS
+  --rpc-url=<value>  PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                     ws://localhost:9138)
 
 DESCRIPTION
   Remove a board from the config
+
+  The board is given by its community's name or public key. bitsocial-cli must be
+  running: it is asked which community a name belongs to.
+
+  A board directory that "5chan board list" reports as not loading is removed by
+  its directory name.
 
 EXAMPLES
   $ 5chan board remove random.bso
 ```
 
-_See code: [src/commands/board/remove.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.37/src/commands/board/remove.ts)_
+_See code: [src/commands/board/remove.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.0/src/commands/board/remove.ts)_
 
 ## `5chan defaults set`
 
@@ -608,7 +633,7 @@ EXAMPLES
   $ 5chan defaults set -i
 ```
 
-_See code: [src/commands/defaults/set.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.37/src/commands/defaults/set.ts)_
+_See code: [src/commands/defaults/set.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.0/src/commands/defaults/set.ts)_
 
 ## `5chan help [COMMAND]`
 
@@ -674,7 +699,7 @@ EXAMPLES
   $ 5chan logs --stdout -f
 ```
 
-_See code: [src/commands/logs.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.37/src/commands/logs.ts)_
+_See code: [src/commands/logs.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.0/src/commands/logs.ts)_
 
 ## `5chan start`
 
@@ -712,7 +737,7 @@ EXAMPLES
   $ 5chan start --log-path /var/log/5chan
 ```
 
-_See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.37/src/commands/start.ts)_
+_See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.0/src/commands/start.ts)_
 <!-- commandsstop -->
 
 ## Config Hot-Reload
