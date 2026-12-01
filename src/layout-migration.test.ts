@@ -107,6 +107,17 @@ describe('migrateBoardLayoutIfNeeded', () => {
     expect(readFileSync(join(dir, 'state.json'), 'utf-8')).toBe(stateBefore)
   })
 
+  it('does not keep a publicKey a legacy config already had, which may name another key', async () => {
+    writeLegacyBoard(configDir, 'biz.bso', { publicKey: '12D3KooWStaleKey', bumpLimit: 500 })
+    rpcNode({ hosted: [{ name: 'biz.bso', publicKey: BIZ_KEY }] })
+
+    await migrateBoardLayoutIfNeeded(configDir, RPC_URL)
+
+    const config = loadConfig(configDir)
+    expect(config.invalidBoards ?? []).toEqual([])
+    expect(config.boards).toEqual([{ publicKey: BIZ_KEY, bumpLimit: 500 }])
+  })
+
   it('moves a board that has no state file yet', async () => {
     writeLegacyBoard(configDir, 'biz.bso')
     rpcNode({ hosted: [{ name: 'biz.bso', publicKey: BIZ_KEY }] })

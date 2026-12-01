@@ -193,7 +193,9 @@ async function convertBoardDirectories(boardsDir: string, rpcUrl: string): Promi
           atomicWriteJson(join(dir, 'state.json'), { ...state, signers })
         }
       }
-      const { address: _address, ...settings } = config
+      // A `publicKey` left in a legacy config is not trusted: the directory is named after the
+      // key the RPC node gave, and the config has to name the same one.
+      const { address: _address, publicKey: _stalePublicKey, ...settings } = config
       atomicWriteJson(join(dir, 'config.json'), { publicKey: board.publicKey, ...settings })
     }
     if (board.dirName !== board.publicKey) {

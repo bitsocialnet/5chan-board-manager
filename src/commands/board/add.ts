@@ -259,6 +259,16 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
       this.error(`Board ${list} ${verb} in config`)
     }
 
+    // A directory that exists but does not load is not in `config.boards`. Adding its community
+    // would write a new config over it and keep the state beside it.
+    for (const [index, address] of addresses.entries()) {
+      const publicKey = communities[index]!.publicKey
+      const invalid = config.invalidBoards?.find((entry) => entry.dirName === publicKey)
+      if (invalid) {
+        this.error(`Board "${address}" already has a directory that does not load: ${invalid.error.message}. Fix its config.json, or remove it with "5chan board remove ${publicKey}", then add it again`)
+      }
+    }
+
     const basePresetRaw = loadCommunityDefaultsPresetRaw(
       flags['defaults-preset'] ?? undefined,
     )

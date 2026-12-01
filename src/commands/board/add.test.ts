@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, writeFileSync, rmSync, mkdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -214,6 +214,21 @@ describe('board add command', () => {
     writeBoardConfig(dir, { publicKey: '12D3KooWdupbso' })
 
     await expect(runCommand(['dup.bso'], dir)).rejects.toThrow('already exists')
+    expect(mockApplyDefaults).not.toHaveBeenCalled()
+  })
+
+  it('refuses to write over a board directory that does not load', async () => {
+    const dir = tmpDir()
+    const boardDir = join(dir, 'boards', '12D3KooWdupbso')
+    mkdirSync(boardDir, { recursive: true })
+    writeFileSync(join(boardDir, 'config.json'), '{ "publicKey": "12D3KooWdupbso", "bumpLimit": 5')
+    // A directory already in the boards/<publicKey>/ layout, as after any earlier command
+    writeFileSync(join(dir, '.layout-version'), '2\n')
+
+    await expect(runCommand(['dup.bso'], dir)).rejects.toThrow(
+      /Board "dup\.bso" already has a directory that does not load: .*remove it with "5chan board remove 12D3KooWdupbso"/,
+    )
+    expect(readFileSync(join(boardDir, 'config.json'), 'utf-8')).toBe('{ "publicKey": "12D3KooWdupbso", "bumpLimit": 5')
     expect(mockApplyDefaults).not.toHaveBeenCalled()
   })
 
