@@ -61,8 +61,36 @@ describe('resolveHostedCommunities', () => {
     mockConnect.mockResolvedValue(mockPKCInstance(['a.bso', 'b.bso'], mockDestroy))
 
     await expect(resolveHostedCommunities(['a.bso', 'missing.bso'], 'ws://localhost:9138'))
-      .rejects.toThrow('Community "missing.bso" not found on RPC node at ws://localhost:9138. Available communities: a.bso, b.bso')
+      .rejects.toThrow('Community "missing.bso" not found on the RPC node. Available communities: a.bso, b.bso')
     expect(mockDestroy).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the RPC URL, whose path can hold the auth key, out of the error', async () => {
+    mockConnect.mockResolvedValue(mockPKCInstance(['a.bso'], mockDestroy))
+
+    const error = await resolveHostedCommunities(['missing.bso'], 'ws://localhost:9138/secret-auth-key').catch((err: Error) => err)
+
+    expect(error).toBeInstanceOf(Error)
+    expect((error as Error).message).not.toContain('secret-auth-key')
+  })
+
+  it('returns the result when closing the RPC connection fails', async () => {
+    const failingDestroy = vi.fn<() => Promise<void>>().mockRejectedValue(new Error('RPC went away'))
+    mockConnect.mockResolvedValue(mockPKCInstance(['a.bso'], failingDestroy))
+
+    const [hosted] = await resolveHostedCommunities(['a.bso'], 'ws://localhost:9138')
+
+    expect(hosted.address).toBe('a.bso')
+    expect(failingDestroy).toHaveBeenCalledOnce()
+  })
+
+  it('does not wait for an RPC connection that never finishes closing', async () => {
+    const hangingDestroy = vi.fn(() => new Promise<void>(() => {}))
+    mockConnect.mockResolvedValue(mockPKCInstance(['a.bso'], hangingDestroy))
+
+    const [hosted] = await resolveHostedCommunities(['a.bso'], 'ws://localhost:9138')
+
+    expect(hosted.address).toBe('a.bso')
   })
 
   it('shows "no communities available" when list is empty', async () => {

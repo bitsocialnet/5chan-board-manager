@@ -19,6 +19,7 @@ import { DEFAULT_BUMP_LIMIT } from '../../defaults.js'
 import { withPresetBumpLimit } from '../../page-sorts.js'
 import type { BoardConfig } from '../../types.js'
 import { flattenPreset, formatPresetDisplay, openPresetInEditor, parsePresetJsonc } from '../../preset-editor.js'
+import { resolveRpcUrlForConfigDir } from '../../multi-config.js'
 
 type ApplyDefaultsDecision = 'apply' | 'skip' | 'interactive'
 
@@ -72,9 +73,7 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
 
   static override flags = {
     'rpc-url': Flags.string({
-      description: 'PKC RPC WebSocket URL (for validation)',
-      env: 'PKC_RPC_WS_URL',
-      default: 'ws://localhost:9138',
+      description: 'PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then ws://localhost:9138)',
     }),
     'per-page': Flags.integer({
       description: 'Posts per page',
@@ -238,9 +237,10 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
       seen.add(address)
     }
 
-    await migrateBoardLayoutIfNeeded(configDir, flags['rpc-url'])
+    const rpcUrl = resolveRpcUrlForConfigDir(configDir, flags['rpc-url'])
+    await migrateBoardLayoutIfNeeded(configDir, rpcUrl)
 
-    const communities = await resolveHostedCommunities(addresses, flags['rpc-url'])
+    const communities = await resolveHostedCommunities(addresses, rpcUrl)
     const seenKeys = new Map<string, string>()
     communities.forEach((community, index) => {
       const other = seenKeys.get(community.publicKey)
@@ -290,8 +290,8 @@ https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address`
           ?? config.defaults?.bumpLimit
           ?? DEFAULT_BUMP_LIMIT
         const applyResult = await applyCommunityDefaultsToBoard(
-          community.address,
-          flags['rpc-url'],
+          community.publicKey,
+          rpcUrl,
           withPresetBumpLimit(preset, bumpLimit),
         )
         if (applyResult.applied) {

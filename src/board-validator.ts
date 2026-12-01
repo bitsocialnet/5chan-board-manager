@@ -19,7 +19,8 @@ export async function withPkcRpc<T>(rpcUrl: string, task: (pkc: PKCInstance) => 
   try {
     return await task(pkc)
   } finally {
-    await pkc.destroy()
+    // Teardown can wait on, or fail with, a node that went away: neither may replace the result
+    void pkc.destroy().catch(() => {})
   }
 }
 
@@ -34,7 +35,7 @@ export async function resolveHostedCommunities(nameOrPublicKeys: string[], rpcUr
       const available = pkc.communities.length > 0
         ? `Available communities: ${hostedCommunityAddresses(pkc).join(', ')}`
         : 'No communities available on this node'
-      throw new Error(`Community "${ref}" not found on RPC node at ${rpcUrl}. ${available}`)
+      throw new Error(`Community "${ref}" not found on the RPC node. ${available}`)
     }
     return hosted
   }))

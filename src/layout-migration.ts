@@ -1,9 +1,10 @@
 import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { atomicWriteJson } from './config-manager.js'
+import { acquireLock } from './state.js'
 import { looksLikePublicKey } from './communities.js'
 import { connectToRpcOrExplain } from './board-validator.js'
-import type { PKCInstance } from './types.js'
+import type { FileLock, PKCInstance } from './types.js'
 
 /**
  * Version of the config directory layout. 2 is boards/<publicKey>/config.json holding
@@ -47,6 +48,19 @@ function readJsonObject(filePath: string, what: string): Record<string, unknown>
   return parsed as Record<string, unknown>
 }
 
+/**
+ * A state file that does not parse holds no signer to move. The board manager reads such a file
+ * as an empty state, so it must not stop the conversion either; the file is left as it is.
+ */
+function readStateIfUsable(statePath: string): Record<string, unknown> | undefined {
+  if (!existsSync(statePath)) return undefined
+  try {
+    return readJsonObject(statePath, 'board state')
+  } catch {
+    return undefined
+  }
+}
+
 async function resolvePublicKey(pkc: PKCInstance, address: string): Promise<string> {
   const hosted = pkc.communities.find((entry) => entry.address === address)
   if (hosted) return hosted.publicKey
@@ -64,7 +78,7 @@ async function resolvePublicKey(pkc: PKCInstance, address: string): Promise<stri
     if (community.publicKey) return community.publicKey
     throw new Error('the community has no public key yet')
   } catch (err) {
-    throw new Error(`cannot find the public key of board "${address}": the RPC node does not host it and its name did not resolve (${(err as Error).message}). Remove boards/${address}/ or make the name resolvable, then start again`)
+    throw new Error(`cannot find the public key of board "${address}": the RPC node does not host it and its name did not resolve (${(err as Error).message}). If the community was renamed, rename boards/${address}/ and the "address" in its config.json to the new name; otherwise make the name resolvable. Then start again. To leave the board out instead, move boards/${address}/ out of the config directory rather than deleting it: its state.json holds the board's moderator key`)
   } finally {
     clearTimeout(timer)
   }
@@ -87,9 +101,37 @@ export async function migrateBoardLayoutIfNeeded(configDir: string, rpcUrl: stri
   if (existsSync(markerPath)) return []
 
   const boardsDir = join(configDir, 'boards')
-  const dirNames = existsSync(boardsDir)
+  if (boardDirNames(boardsDir).length === 0) {
+    if (existsSync(configDir)) writeFileSync(markerPath, `${LAYOUT_VERSION}\n`)
+    return []
+  }
+
+  // `5chan start` and a `5chan board` command can both be the first to run after an upgrade. Two
+  // conversions at once would each apply a plan the other has already made stale.
+  let lock: FileLock
+  try {
+    lock = await acquireLock(join(configDir, '.layout-migration'))
+  } catch (err) {
+    throw new Error(`Another 5chan process is moving the config directory to the boards/<publicKey>/ layout, run the command again once it is done: ${(err as Error).message}`)
+  }
+  try {
+    if (existsSync(markerPath)) return []
+    const migrated = await convertBoardDirectories(boardsDir, rpcUrl)
+    writeFileSync(markerPath, `${LAYOUT_VERSION}\n`)
+    return migrated
+  } finally {
+    await lock.release()
+  }
+}
+
+function boardDirNames(boardsDir: string): string[] {
+  return existsSync(boardsDir)
     ? readdirSync(boardsDir, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name).sort()
     : []
+}
+
+async function convertBoardDirectories(boardsDir: string, rpcUrl: string): Promise<MigratedBoard[]> {
+  const dirNames = boardDirNames(boardsDir)
 
   const planned: PlannedBoard[] = []
   let pkc: PKCInstance | undefined
@@ -114,7 +156,7 @@ export async function migrateBoardLayoutIfNeeded(configDir: string, rpcUrl: stri
         legacy: {
           address: config.address,
           config,
-          state: existsSync(statePath) ? readJsonObject(statePath, 'board state') : undefined,
+          state: readStateIfUsable(statePath),
         },
       })
     }
@@ -160,6 +202,5 @@ export async function migrateBoardLayoutIfNeeded(configDir: string, rpcUrl: stri
     }
   }
 
-  if (existsSync(configDir)) writeFileSync(markerPath, `${LAYOUT_VERSION}\n`)
   return migrated
 }

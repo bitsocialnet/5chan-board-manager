@@ -159,11 +159,20 @@ describe('board add command', () => {
     expect(mockValidate).toHaveBeenCalledWith(['board.bso'], 'ws://test:9138')
   })
 
+  it('uses rpcUrl from global.json when no --rpc-url is given', async () => {
+    const dir = tmpDir()
+    saveGlobalConfig(dir, { rpcUrl: 'ws://configured:9138' })
+    await runCommand(['board.bso'], dir)
+
+    expect(mockValidate).toHaveBeenCalledWith(['board.bso'], 'ws://configured:9138')
+    expect(mockApplyDefaults.mock.calls[0][1]).toBe('ws://configured:9138')
+  })
+
   it('applies defaults by default in interactive mode', async () => {
     const dir = tmpDir()
     await runCommand(['board.bso'], dir)
     expect(mockApplyDefaults).toHaveBeenCalledWith(
-      'board.bso',
+      '12D3KooWboardbso',
       'ws://localhost:9138',
       await mockGetPreset.mock.results[0].value,
     )
@@ -346,7 +355,7 @@ describe('board add command', () => {
     }
     await runCommand(['board.bso'], dir, { interactiveResult: modifiedPreset })
     expect(mockApplyDefaults).toHaveBeenCalledWith(
-      'board.bso',
+      '12D3KooWboardbso',
       'ws://localhost:9138',
       modifiedPreset,
     )
@@ -483,10 +492,10 @@ describe('board add command', () => {
       expect(loadConfig(dir).boards).toEqual([])
     })
 
-    it('applies the preset to the community by its address', async () => {
+    it('applies the preset to the community by the public key the board is saved under', async () => {
       const dir = tmpDir()
       await runCommand(['named.bso', '--apply-defaults'], dir, { interactive: false })
-      expect(mockApplyDefaults.mock.calls[0]?.[0]).toBe('named.bso')
+      expect(mockApplyDefaults.mock.calls[0]?.[0]).toBe(keyOf('named.bso'))
     })
   })
 
@@ -519,7 +528,7 @@ describe('board add command', () => {
       )
 
       expect(mockApplyDefaults).toHaveBeenCalledTimes(2)
-      expect(mockApplyDefaults.mock.calls.map((c) => c[0])).toEqual(['a.bso', 'b.bso'])
+      expect(mockApplyDefaults.mock.calls.map((c) => c[0])).toEqual([keyOf('a.bso'), keyOf('b.bso')])
     })
 
     it('writes the same per-flag overrides to every board', async () => {

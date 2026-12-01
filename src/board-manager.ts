@@ -151,10 +151,11 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   // Only a community hosted by the RPC node can be managed: granting the manager's signer its
   // moderator role and writing the bump limit into the page sort are edits of the community
   // itself, which no role can make from another node.
+  // The RPC URL stays out of the error: its path can hold the auth key.
   const hosted = hostedCommunityByPublicKey(pkc, communityPublicKey)
   if (hosted === undefined) {
     return failStartup(new Error(
-      `Community ${communityPublicKey} is not hosted by the RPC node at ${pkcRpcUrl}. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove ${communityPublicKey}".`
+      `Community ${communityPublicKey} is not hosted by the RPC node. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove ${communityPublicKey}".`
     ))
   }
   communityAddress = hosted.address
@@ -545,10 +546,12 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   // name it had when it was loaded and refuses every later record that claims another name, so
   // the instance in hand goes silent, even though it was loaded by key (pkcprotocol/pkc-js#634).
   // Load the community again, by key, when the RPC node reports the rename.
-  const onCommunitiesChange = (): void => {
-    const hostedAddress = hostedCommunityByPublicKey(pkc, communityPublicKey)?.address
-    if (stopped || hostedAddress === undefined || hostedAddress === communityAddress) return
-    noteRename(hostedAddress)
+  const renameRetryIntervalMs = options.renameRetryIntervalMs ?? 30_000
+  let renameRetryTimer: NodeJS.Timeout | undefined
+
+  // A failed reload leaves no community receiving updates, so it is tried again until it works:
+  // no later event would do it, the RPC node reports a rename once.
+  function reloadRenamedCommunity(hostedAddress: string): void {
     void withWorkLock(async () => {
       if (stopped) return
       log(`loading community ${communityPublicKey} again as ${hostedAddress}: the one loaded before the rename receives no more updates`)
@@ -562,8 +565,24 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       await community.update()
       log(`community ${communityPublicKey} loaded again as ${hostedAddress}, moderation continues`)
     }).catch((err: unknown) => {
-      log.error(`failed to follow the rename of ${communityPublicKey} to ${hostedAddress}, restart the board manager to resume moderating it: ${err}`)
+      if (stopped) return
+      log.error(`failed to follow the rename of ${communityPublicKey} to ${hostedAddress}, it is not moderated until this works, trying again in ${Math.round(renameRetryIntervalMs / 1000)}s: ${err}`)
+      renameRetryTimer = setTimeout(() => {
+        renameRetryTimer = undefined
+        if (!stopped) reloadRenamedCommunity(communityAddress)
+      }, renameRetryIntervalMs)
+      renameRetryTimer.unref()
     })
+  }
+
+  const onCommunitiesChange = (): void => {
+    const hostedAddress = hostedCommunityByPublicKey(pkc, communityPublicKey)?.address
+    if (stopped || hostedAddress === undefined || hostedAddress === communityAddress) return
+    noteRename(hostedAddress)
+    // A retry still waiting was for the previous name
+    clearTimeout(renameRetryTimer)
+    renameRetryTimer = undefined
+    reloadRenamedCommunity(hostedAddress)
   }
   pkc.on('communitieschange', onCommunitiesChange)
 
@@ -642,6 +661,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       if (purgeSweepInterval) clearInterval(purgeSweepInterval)
       if (heartbeatInterval) clearInterval(heartbeatInterval)
       pkc.removeListener('communitieschange', onCommunitiesChange)
+      clearTimeout(renameRetryTimer)
       community.removeListener('update', updateHandler)
       // Clearing the timers only stops future ticks. An update or sweep already
       // inside publish() would otherwise resume after the lock is released and

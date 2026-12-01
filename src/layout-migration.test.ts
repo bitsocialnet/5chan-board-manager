@@ -9,7 +9,7 @@ vi.mock('./pkc-rpc.js', () => ({
 
 import { connectToPkcRpc } from './pkc-rpc.js'
 import { loadConfig } from './config-manager.js'
-import { loadState } from './state.js'
+import { acquireLock, loadState } from './state.js'
 import { layoutMarkerPath, migrateBoardLayoutIfNeeded } from './layout-migration.js'
 import type { PKCInstance } from './types.js'
 
@@ -148,6 +148,45 @@ describe('migrateBoardLayoutIfNeeded', () => {
     )
     expect(snapshot(configDir)).toEqual(before)
     expect(existsSync(layoutMarkerPath(configDir))).toBe(false)
+  })
+
+  it('says how to fix an unresolvable board without deleting its moderator key', async () => {
+    writeLegacyBoard(configDir, 'gone.bso')
+    rpcNode({})
+
+    const error = await migrateBoardLayoutIfNeeded(configDir, RPC_URL).catch((err: Error) => err)
+
+    expect((error as Error).message).toContain('move boards/gone.bso/ out of the config directory rather than deleting it')
+    expect((error as Error).message).not.toContain('Remove boards/gone.bso/')
+  })
+
+  it('moves a board whose state file does not parse, leaving that file as it is', async () => {
+    const dir = writeLegacyBoard(configDir, 'biz.bso', { bumpLimit: 500 })
+    writeFileSync(join(dir, 'state.json'), '')
+    rpcNode({ hosted: [{ name: 'biz.bso', publicKey: BIZ_KEY }] })
+
+    expect(await migrateBoardLayoutIfNeeded(configDir, RPC_URL)).toEqual([{ from: 'biz.bso', publicKey: BIZ_KEY }])
+
+    expect(loadConfig(configDir).boards).toEqual([{ publicKey: BIZ_KEY, bumpLimit: 500 }])
+    expect(readFileSync(join(configDir, 'boards', BIZ_KEY, 'state.json'), 'utf-8')).toBe('')
+    expect(existsSync(layoutMarkerPath(configDir))).toBe(true)
+  })
+
+  it('changes nothing while another process is converting the directory, then finds it done', async () => {
+    writeLegacyBoard(configDir, 'biz.bso')
+    const before = snapshot(configDir)
+    rpcNode({ hosted: [{ name: 'biz.bso', publicKey: BIZ_KEY }] })
+    const otherProcess = await acquireLock(join(configDir, '.layout-migration'))
+
+    await expect(migrateBoardLayoutIfNeeded(configDir, RPC_URL)).rejects.toThrow(
+      'Another 5chan process is moving the config directory',
+    )
+    expect(snapshot(configDir)).toEqual(before)
+    expect(mockConnect).not.toHaveBeenCalled()
+
+    await otherProcess.release()
+    expect(await migrateBoardLayoutIfNeeded(configDir, RPC_URL)).toEqual([{ from: 'biz.bso', publicKey: BIZ_KEY }])
+    expect(readdirSync(configDir).sort()).toEqual(['.layout-version', 'boards'])
   })
 
   it('resolves the name of a board on a community the node does not host', async () => {

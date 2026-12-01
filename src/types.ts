@@ -54,6 +54,8 @@ export interface BoardManagerOptions {
    * disable the sweep entirely, leaving purges to happen only on update events.
    */
   purgeSweepIntervalMs?: number
+  /** How long to wait before loading a renamed community again after that failed. Default 30s. */
+  renameRetryIntervalMs?: number
   /** Path to a shared heartbeat file the board ticks `mtime` on. Disabled if undefined. */
   heartbeatPath?: string
   /** Heartbeat tick interval in ms. Defaults from `HEARTBEAT_INTERVAL_SECONDS` env or 300_000. */

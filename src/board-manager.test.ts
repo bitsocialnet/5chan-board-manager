@@ -6,7 +6,7 @@ import { createRequire } from 'node:module'
 import lockfile from '@pkcprotocol/proper-lock-file'
 import Logger from '@pkcprotocol/pkc-logger'
 import { loadState, saveState } from './state.js'
-import type { BoardManagerState, PKCInstance, Page, ThreadComment } from './types.js'
+import type { BoardManagerState, PKCInstance, Page, ThreadComment, BoardManagerOptions } from './types.js'
 import { startBoardManager, resolvePurgeSweepIntervalMs } from './board-manager.js'
 
 interface DebugModule {
@@ -884,10 +884,11 @@ describe('board manager logic', () => {
 
       await expect(startBoardManager({
         communityPublicKey: 'board.bso',
-        pkcRpcUrl: 'ws://localhost:9138',
+        pkcRpcUrl: 'ws://localhost:9138/secret-auth-key',
         boardDir: boardDir,
       })).rejects.toThrow(
-        'Community board.bso is not hosted by the RPC node at ws://localhost:9138. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove board.bso".'
+        // Without the RPC URL: its path can hold the auth key
+        'Community board.bso is not hosted by the RPC node. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove board.bso".'
       )
 
       expect(instance.getCommunity).not.toHaveBeenCalled()
@@ -2052,7 +2053,7 @@ describe('board manager logic', () => {
       }, address)
     }
 
-    async function startKeyedBoard() {
+    async function startKeyedBoard(options: Partial<BoardManagerOptions> = {}) {
       const keyBoardDir = join(dir, 'boards', KEY)
       mkdirSync(keyBoardDir, { recursive: true })
 
@@ -2069,6 +2070,7 @@ describe('board manager logic', () => {
         boardDir: keyBoardDir,
         perPage: 1,
         pages: 1,
+        ...options,
       })
       await vi.waitFor(() => {
         expect(mock.publishedModerations).toHaveLength(1)
@@ -2172,7 +2174,7 @@ describe('board manager logic', () => {
         expect(loaded).toBeGreaterThan(loading)
       })
 
-      it('logs an error saying a restart is needed when the community cannot be loaded again', async () => {
+      it('logs an error saying it will try again when the community cannot be loaded again', async () => {
         const { boardManager, instance, setHostedCommunities } = await startKeyedBoard()
         vi.mocked(instance.getCommunity).mockRejectedValue(new Error('community unavailable'))
 
@@ -2183,10 +2185,43 @@ describe('board manager logic', () => {
         await boardManager.stop()
 
         expect(lines[indexOfLine('failed to follow the rename')]).toContain(
-          `failed to follow the rename of ${KEY} to random.bso, restart the board manager to resume moderating it: Error: community unavailable`,
+          `failed to follow the rename of ${KEY} to random.bso, it is not moderated until this works, trying again in 30s: Error: community unavailable`,
         )
         expect(indexOfLine('moderation continues')).toBe(-1)
       })
+    })
+
+    it('tries again until the renamed community loads, then moderates it', async () => {
+      const { boardManager, instance, setHostedCommunities, publishedModerations } = await startKeyedBoard({ renameRetryIntervalMs: 20 })
+      const renamedSub = communityWithThreads([mockThread('QmNew0'), mockThread('QmNew1')], 'random.bso')
+      vi.mocked(instance.getCommunity)
+        .mockRejectedValueOnce(new Error('community unavailable'))
+        .mockRejectedValueOnce(new Error('community unavailable'))
+        .mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      setHostedCommunities([named('random.bso')])
+
+      await vi.waitFor(() => {
+        expect(publishedModerations.map((m) => m.commentCid)).toContain('QmNew1')
+      })
+      // the start, two failed reloads and the one that worked
+      expect(instance.getCommunity).toHaveBeenCalledTimes(4)
+      await boardManager.stop()
+    })
+
+    it('stops trying to load a renamed community once stopped', async () => {
+      const { boardManager, instance, setHostedCommunities } = await startKeyedBoard({ renameRetryIntervalMs: 20 })
+      vi.mocked(instance.getCommunity).mockRejectedValue(new Error('community unavailable'))
+
+      setHostedCommunities([named('random.bso')])
+      await vi.waitFor(() => {
+        expect(vi.mocked(instance.getCommunity).mock.calls.length).toBeGreaterThanOrEqual(2)
+      })
+      await boardManager.stop()
+      const callsAtStop = vi.mocked(instance.getCommunity).mock.calls.length
+      await new Promise((r) => setTimeout(r, 100))
+
+      expect(instance.getCommunity).toHaveBeenCalledTimes(callsAtStop)
     })
 
     it('does not load the community again when other communities change', async () => {

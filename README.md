@@ -436,8 +436,8 @@ FLAGS
   --interactive-apply-defaults     Interactively review and modify preset defaults before applying
   --pages=<value>                  Number of pages
   --per-page=<value>               Posts per page
-  --rpc-url=<value>                [default: ws://localhost:9138, env: PKC_RPC_WS_URL] PKC RPC WebSocket URL (for
-                                   validation)
+  --rpc-url=<value>                PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                                   ws://localhost:9138)
   --skip-apply-defaults            Skip applying preset defaults
 
 DESCRIPTION
@@ -779,7 +779,7 @@ A board is stored under its community's public key, so renaming it in bitsocial-
   community <publicKey> loaded again as <new name>, moderation continues
   ```
 
-  If that fails it logs `failed to follow the rename of <publicKey> to <new name>, restart the board manager to resume moderating it: <error>`.
+  If that fails it logs `failed to follow the rename of <publicKey> to <new name>, it is not moderated until this works, trying again in 30s: <error>`, and tries again every 30 seconds until the community loads.
 - Moderations are addressed to the community's public key, not to its name.
 - Renaming a community hides the comments signed with its previous name (this is pkc-js behaviour), so its pages start again from the threads posted after the rename.
 
@@ -794,6 +794,8 @@ Before 0.3.0 a board lived in `boards/<address>/` and its `config.json` held `"a
 3. It writes `.layout-version` in the config directory, and logs `Moved board <address> to boards/<publicKey>/` for each board it renamed.
 
 - **bitsocial-cli must be reachable.** If it is not, or a board's community cannot be found, nothing is changed and the command exits with an error; the next start tries again. In Docker the restart policy does that for you.
+- **One process converts at a time.** A `5chan` command run while another is converting exits with `Another 5chan process is moving the config directory`; run it again once the first is done.
+- **A `state.json` that does not parse is left as it is.** The board is still moved; it then starts with a new moderator signer, as it would have before the upgrade.
 - **It runs once.** With `.layout-version` present, a `config.json` that still holds `address` is reported as an error and is not converted.
 - **It is one-way.** A 0.2.x version does not find the boards of a converted directory, so back up the config directory first if you may need to downgrade.
 

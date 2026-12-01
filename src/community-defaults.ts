@@ -279,15 +279,16 @@ export function buildCommunityDefaultsPatch(
   }
 }
 
+/** Takes the public key the board is saved under: a name could point elsewhere by the time it is resolved. */
 export async function applyCommunityDefaultsToBoard(
-  address: string,
+  publicKey: string,
   rpcUrl: string,
   preset: CommunityDefaultsPreset,
 ): Promise<ApplyCommunityDefaultsResult> {
   const pkc = await connectToPkcRpc(rpcUrl)
 
   try {
-    const community = await pkc.getCommunity({ address })
+    const community = await pkc.getCommunity({ publicKey })
     const { patch, changedFields } = buildCommunityDefaultsPatch(community, preset)
     if (!patch) {
       return { applied: false, changedFields: [] }

@@ -45,6 +45,8 @@ export async function startBoardManagers(
 
   // A board directory that fails to load is reported once per distinct problem, not on every
   // reconcile. It is keyed by directory name in `errors`, beside the boards that failed to start.
+  /** Running boards whose config was unreadable while the global settings changed. */
+  const missedGlobalChange = new Set<string>()
   const reportedInvalid = new Map<string, string>()
   function reportInvalidBoards(invalidBoards: InvalidBoardConfig[] = []): void {
     const current = new Set(invalidBoards.map((entry) => entry.dirName))
@@ -119,11 +121,16 @@ export async function startBoardManagers(
     // file would look like a new board and start a second manager beside the one still holding
     // the lock, and deleting the directory would never stop it.
     const unreadable = new Set((newConfig.invalidBoards ?? []).map((entry) => entry.dirName))
-    const keptRunning = currentConfig.boards.filter((board) => unreadable.has(board.publicKey))
+    // Only a board that is running: one that failed to start has nothing to keep, and carrying
+    // it over would make its repaired config look unchanged, so it would never be started.
+    const keptRunning = currentConfig.boards.filter((board) => unreadable.has(board.publicKey) && boardManagers.has(board.publicKey))
     if (keptRunning.length > 0) {
       newConfig = { ...newConfig, boards: [...newConfig.boards, ...keptRunning] }
     }
-    const { added, removed, changed } = diffConfigsWithGlobal(currentConfig, newConfig, keptRunning)
+    const { added, removed, changed, globalChanged } = diffConfigsWithGlobal(currentConfig, newConfig, keptRunning, missedGlobalChange)
+    // A board kept running through a change of the global settings still runs on the old ones
+    if (globalChanged) for (const board of keptRunning) missedGlobalChange.add(board.publicKey)
+    for (const publicKey of [...removed, ...changed.map((board) => board.publicKey)]) missedGlobalChange.delete(publicKey)
 
     if (added.length === 0 && removed.length === 0 && changed.length === 0) {
       currentConfig = newConfig
@@ -142,7 +149,8 @@ export async function startBoardManagers(
         }
         boardManagers.delete(publicKey)
       }
-      errors.delete(publicKey)
+      // A directory that does not load keeps the error reported for it above
+      if (!unreadable.has(publicKey)) errors.delete(publicKey)
     }
 
     // Restart changed board managers
@@ -294,7 +302,9 @@ function diffConfigsWithGlobal(
   newConfig: MultiBoardConfig,
   /** Boards carried over unchanged because their config could not be read: never restarted. */
   keptRunning: MultiBoardConfig['boards'] = [],
-): { added: MultiBoardConfig['boards']; removed: string[]; changed: MultiBoardConfig['boards'] } {
+  /** Boards that were kept running through an earlier global change, restarted once readable. */
+  missedGlobalChange: ReadonlySet<string> = new Set(),
+): { added: MultiBoardConfig['boards']; removed: string[]; changed: MultiBoardConfig['boards']; globalChanged: boolean } {
   const oldKeys = new Set(oldConfig.boards.map((b) => b.publicKey))
   const newKeys = new Set(newConfig.boards.map((b) => b.publicKey))
   const oldByKey = new Map(oldConfig.boards.map((b) => [b.publicKey, b]))
@@ -315,7 +325,7 @@ function diffConfigsWithGlobal(
     if (!oldBoard) continue // added, not changed
     if (keptRunning.includes(newBoard)) continue
 
-    if (globalChanged) {
+    if (globalChanged || missedGlobalChange.has(newBoard.publicKey)) {
       // Global config changed — restart all existing boards
       changed.push(newBoard)
     } else if (boardConfigChanged(oldBoard, newBoard)) {
@@ -323,7 +333,7 @@ function diffConfigsWithGlobal(
     }
   }
 
-  return { added, removed, changed }
+  return { added, removed, changed, globalChanged }
 }
 
 function boardConfigChanged(a: MultiBoardConfig['boards'][number], b: MultiBoardConfig['boards'][number]): boolean {

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { startBoardManagers } from './board-managers.js'
-import { loadConfig, saveBoardConfig } from './config-manager.js'
+import { loadConfig, saveBoardConfig, saveGlobalConfig } from './config-manager.js'
 import type { BoardManagerOptions, BoardManagerResult, MultiBoardConfig } from './types.js'
 
 vi.mock('./board-manager.js', () => ({
@@ -547,6 +547,62 @@ describe('startBoardManagers', () => {
 
       expect(mockStartBoardManager).toHaveBeenCalledTimes(1)
       expect(stopA).not.toHaveBeenCalled()
+
+      await manager.stop()
+    })
+
+    it('starts a board that failed to start once its config, unreadable in between, is fixed', async () => {
+      mockStartBoardManager
+        .mockResolvedValueOnce({ stop: makeStopFn() })
+        .mockRejectedValueOnce(new Error('community not hosted'))
+        .mockResolvedValue({ stop: makeStopFn() })
+
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso', bumpLimit: 300 })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+      expect(manager.errors.get('12D3KooWbbso')?.message).toBe('community not hosted')
+
+      writeFileSync(join(dir, 'boards', '12D3KooWbbso', 'config.json'), '{ not json')
+      await waitForReload(() => {
+        expect(manager.errors.get('12D3KooWbbso')?.message).toContain('JSON')
+      })
+
+      // Fixed back to the settings it failed with: still has to be started
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso', bumpLimit: 300 })
+      await waitForReload(() => {
+        expect(manager.boardManagers.has('12D3KooWbbso')).toBe(true)
+      })
+      expect(manager.errors.size).toBe(0)
+
+      await manager.stop()
+    })
+
+    it('restarts a board kept running through a change of the global settings once its config is fixed', async () => {
+      const stopA = makeStopFn()
+      mockStartBoardManager.mockResolvedValue({ stop: stopA })
+
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      writeFileSync(join(dir, 'boards', '12D3KooWabso', 'config.json'), '{ not json')
+      saveGlobalConfig(dir, { userAgent: 'changed-agent' })
+      await new Promise((r) => setTimeout(r, 2500))
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(1)
+      expect(stopA).not.toHaveBeenCalled()
+
+      // Same board settings as before, but it still runs with the previous user agent
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
+      await waitForReload(() => {
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
+      })
+      expect((mockStartBoardManager.mock.calls[1][0] as BoardManagerOptions).userAgent).toBe('changed-agent')
+      expect(stopA).toHaveBeenCalledOnce()
+
+      // And only once
+      await new Promise((r) => setTimeout(r, 2500))
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
 
       await manager.stop()
     })
