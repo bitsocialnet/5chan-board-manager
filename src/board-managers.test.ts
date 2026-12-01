@@ -530,6 +530,37 @@ describe('startBoardManagers', () => {
       expect(tagsOf('failed to start board manager for')).toEqual([tagged])
     })
 
+    it('drops the name from the lines of a running board that lost it', async () => {
+      const running: { name?: string; stop: () => Promise<void> } = { name: 'a.bso', stop: makeStopFn() }
+      mockStartBoardManager
+        .mockResolvedValueOnce(running)
+        .mockResolvedValue({ stop: makeStopFn() })
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso', bumpLimit: 300 })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
+      const manager = await startBoardManagers(dir, loadConfig(dir))
+
+      // A line about the running board, which remembers its name
+      rmSync(join(dir, 'boards', '12D3KooWbbso'), { recursive: true })
+      saveGlobalConfig(dir, { userAgent: 'first-change' })
+      await waitForReload(() => {
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(3)
+      })
+      expect(tagsOf('stopping board manager for changed board')).toEqual([{ publicKey: '12D3KooWabso', name: 'a.bso' }])
+
+      // Its replacement runs without a name: the community's name was removed
+      saveGlobalConfig(dir, { userAgent: 'second-change' })
+      await waitForReload(() => {
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(4)
+      })
+      await manager.stop()
+
+      expect(tagsOf('stopping board manager for changed board')).toEqual([
+        { publicKey: '12D3KooWabso', name: 'a.bso' },
+        { publicKey: '12D3KooWabso' },
+      ])
+    })
+
     it('tags the lines of a removed board and of shutdown', async () => {
       mockStartBoardManager
         .mockResolvedValueOnce({ name: 'a.bso', stop: makeStopFn() })

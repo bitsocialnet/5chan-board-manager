@@ -107,3 +107,33 @@ it.skipIf(!process.env.E2E_NAME_REGISTRY)('writes the board tags into the daemon
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// A start that fails with the RPC node reachable ends in an error thrown out of the command,
+// which the CLI prints after the log file has been closed.
+it('prints the error of a failed start to the terminal, not to the closed log file', async () => {
+  const pkc = await createPkcRpc()
+  const dir = mkdtempSync(join(tmpdir(), 'board-manager-failed-start-'))
+  const logDir = join(dir, 'log')
+  let daemon: ReturnType<typeof startDaemon> | undefined
+  try {
+    // A community the RPC node does not host: its board fails to start
+    const notHosted = (await pkc.createSigner()).address
+    saveGlobalConfig(dir, { rpcUrl: RPC_URL })
+    saveBoardConfig(dir, { publicKey: notHosted })
+
+    daemon = startDaemon(dir, logDir)
+    const { child, output } = daemon
+    await vi.waitFor(() => expect(child.exitCode).not.toBeNull(), { timeout: 60_000 })
+
+    expect(output()).not.toContain('ERR_STREAM_WRITE_AFTER_END')
+    // Once from the daemon's own summary, once as the error the CLI exits with
+    expect(output()).toContain('Daemon failed to start: All 1 board(s) failed to start')
+    expect(output()).toMatch(/Error: All 1 board\(s\) failed to start/)
+    expect(child.exitCode).not.toBe(0)
+    expect(logLines(logDir).some((line) => line.includes(`failed to start board manager for ${notHosted}`))).toBe(true)
+  } finally {
+    if (daemon) await stopDaemon(daemon.child)
+    await pkc.destroy()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

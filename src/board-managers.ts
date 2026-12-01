@@ -49,8 +49,14 @@ export async function startBoardManagers(
   // last one for lines logged while the board is down.
   const knownNames = new Map<string, string>()
   function boardLog(publicKey: string) {
-    const name = boardManagers.get(publicKey)?.name ?? knownNames.get(publicKey)
-    if (name) knownNames.set(publicKey, name)
+    // The remembered name is only for a board that is down: a running board without a name
+    // has lost it, and its lines must not keep the old one.
+    const manager = boardManagers.get(publicKey)
+    const name = manager ? manager.name : knownNames.get(publicKey)
+    if (manager) {
+      if (name) knownNames.set(publicKey, name)
+      else knownNames.delete(publicKey)
+    }
     return log.child({ tags: { publicKey, name } })
   }
 
