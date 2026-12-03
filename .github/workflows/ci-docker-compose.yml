@@ -122,7 +122,7 @@ jobs:
           exit 1
 
       - name: Install spam-blocker challenge (referenced by defaults preset)
-        run: docker compose exec -T bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
+        run: docker compose exec -T bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 
       - name: Install active-page-sort (referenced by defaults preset)
         run: docker compose exec -T bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0

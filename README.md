@@ -132,7 +132,7 @@ docker compose up -d
 # Install the spam-blocker challenge referenced by the default preset
 # (skip this only if you also remove spam-blocker entries from your preset
 # or always use --skip-apply-defaults):
-docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
+docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 
 # Install the bump-order page sort referenced by the default preset
 # (skip this only if you also remove the settings.pages posts entry from your
@@ -163,7 +163,7 @@ wget -O docker-compose.yml https://raw.githubusercontent.com/bitsocialnet/5chan-
 docker compose up -d
 
 # Install the spam-blocker challenge referenced by the default preset
-docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
+docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 
 # Install the bump-order page sort referenced by the default preset
 docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
@@ -204,10 +204,10 @@ Set `PKC_RPC_WS_URL` to the address of your existing instance, **including the a
 **You must install the spam-blocker challenge on your bitsocial-cli instance**, because the default preset (`src/presets/community-defaults.jsonc`) references it and `5chan board add --apply-defaults` will be rejected by the PKC RPC server if the challenge is missing:
 
 ```bash
-bitsocial challenge install @bitsocial/spam-blocker-challenge
+bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 ```
 
-On bitsocial-cli 0.22.0 or newer (pkc-js 0.0.171), install spam-blocker **0.1.20 or newer**. pkc-js 0.0.171 stopped passing `challengeSettings` to challenge hooks, and older spam-blocker releases read it from there. Every community edit also validates all of `settings.challenges`, so an outdated spam-blocker makes the node refuse every edit of that board, including the manager's own. To upgrade, run `bitsocial challenge install @bitsocial/spam-blocker-challenge` again.
+On bitsocial-cli 0.22.0 or newer (pkc-js 0.0.171), install spam-blocker **0.1.20 or newer** (the commands above pin 0.1.20). pkc-js 0.0.171 stopped passing `challengeSettings` to challenge hooks, and older spam-blocker releases read it from there. Every community edit also validates all of `settings.challenges`, so an outdated spam-blocker makes the node refuse every edit of that board, including the manager's own. To upgrade a node that has an older one, run `bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20`.
 
 If you do not want this dependency, remove both `@bitsocial/spam-blocker-challenge` entries from your preset (they are marked optional in the file) or use `--skip-apply-defaults`.
 

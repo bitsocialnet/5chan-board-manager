@@ -5,7 +5,7 @@
 #   docker compose up -d
 #   # Install the spam-blocker challenge referenced by the default preset
 #   # (without it, `5chan board add --apply-defaults` is rejected by the RPC server):
-#   docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
+#   docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 #   # Install the bump-order page sort the default preset names in settings.pages
 #   # (without it, `5chan board add --apply-defaults` is rejected by the RPC server):
 #   docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0

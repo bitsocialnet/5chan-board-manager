@@ -163,7 +163,7 @@
         // entries can be removed; the "fail" entries above still provide brute-force
         // and commentEdit protection. Before applying this preset, install the
         // challenge in bitsocial-cli:
-        //   bitsocial challenge install @bitsocial/spam-blocker-challenge
+        //   bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
         {
           // Post spam-blocker gate.
           // Untrusted users or trusted users exceeding rate limit get risk-scored;
