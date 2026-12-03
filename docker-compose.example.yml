@@ -20,7 +20,7 @@ services:
   bitsocial:
     # Pinned: the board manager needs bitsocial-cli 0.20.0 or newer (its pkc-js 0.0.165 passes
     # page sorts the logger that the default preset's @pkcprotocol/active-page-sort uses)
-    image: ghcr.io/bitsocialnet/bitsocial-cli:0.21.0
+    image: ghcr.io/bitsocialnet/bitsocial-cli:0.22.0
     container_name: 5chan-bitsocial-cli
     restart: unless-stopped
     ports:

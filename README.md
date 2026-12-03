@@ -207,6 +207,8 @@ Set `PKC_RPC_WS_URL` to the address of your existing instance, **including the a
 bitsocial challenge install @bitsocial/spam-blocker-challenge
 ```
 
+On bitsocial-cli 0.22.0 or newer (pkc-js 0.0.171), install spam-blocker **0.1.20 or newer**. pkc-js 0.0.171 stopped passing `challengeSettings` to challenge hooks, and older spam-blocker releases read it from there. Every community edit also validates all of `settings.challenges`, so an outdated spam-blocker makes the node refuse every edit of that board, including the manager's own. To upgrade, run `bitsocial challenge install @bitsocial/spam-blocker-challenge` again.
+
 If you do not want this dependency, remove both `@bitsocial/spam-blocker-challenge` entries from your preset (they are marked optional in the file) or use `--skip-apply-defaults`.
 
 **You must also install the bump-order page sort** (bitsocial-cli 0.20.0 or newer, the board manager's minimum). The default preset names it in `settings.pages`, and the RPC server rejects `5chan board add --apply-defaults` with `ERR_RPC_CLIENT_PAGE_SORT_NAME_NOT_AVAILABLE_ON_SERVER` when it is missing:
