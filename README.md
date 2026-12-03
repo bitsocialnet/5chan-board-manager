@@ -140,7 +140,7 @@ docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocke
 docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
 # Optional: install this before enabling the wordfilter preset example
-docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
 
 # Now add boards via 5chan board add (see Config Directory Layout above)
 ```
@@ -169,7 +169,7 @@ docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocke
 docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
 # Optional: install this before enabling the wordfilter preset example
-docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
 
 # Create a community (copy the created address from output)
 docker compose exec bitsocial bitsocial community create \
@@ -183,6 +183,30 @@ docker compose exec -it 5chan 5chan board add <community-address>
 docker compose exec 5chan 5chan board list
 
 # You can load the board now by its address in 5chan or any other web ui
+```
+
+#### Upgrading to bitsocial-cli 0.22.0
+
+bitsocial-cli 0.22.0 ships pkc-js 0.0.171, which stopped passing
+`challengeSettings` to challenge hooks. Challenge packages installed for an
+older bitsocial-cli read it from there, and they stay in the `bitsocial-data`
+volume when you change the image tag:
+
+- **spam-blocker 0.1.19 or older** rejects its settings. pkc-js 0.0.171 checks
+  every entry of `settings.challenges` on each community edit, so the node
+  refuses every edit of a board that uses it, including the manager's own.
+- **wordfilter 0.3.2 or older** sees no rules. Enabling it fails, and a board
+  that already has it approves every publication without filtering anything.
+
+Upgrade the challenges together with the image (full stack shown; on a
+standalone node run the `bitsocial` commands directly):
+
+```bash
+# after setting the bitsocial image to 0.22.0 in docker-compose.yml:
+docker compose pull && docker compose up -d
+docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
+# only if you installed wordfilter:
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
 ```
 
 #### Standalone (bitsocial-cli already running)
@@ -207,7 +231,7 @@ Set `PKC_RPC_WS_URL` to the address of your existing instance, **including the a
 bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 ```
 
-On bitsocial-cli 0.22.0 or newer (pkc-js 0.0.171), install spam-blocker **0.1.20 or newer** (the commands above pin 0.1.20). pkc-js 0.0.171 stopped passing `challengeSettings` to challenge hooks, and older spam-blocker releases read it from there. Every community edit also validates all of `settings.challenges`, so an outdated spam-blocker makes the node refuse every edit of that board, including the manager's own. To upgrade a node that has an older one, run `bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20`.
+On bitsocial-cli 0.22.0 or newer, older challenge releases break board edits; see [Upgrading to bitsocial-cli 0.22.0](#upgrading-to-bitsocial-cli-0220).
 
 If you do not want this dependency, remove both `@bitsocial/spam-blocker-challenge` entries from your preset (they are marked optional in the file) or use `--skip-apply-defaults`.
 
@@ -223,7 +247,7 @@ The bundled preset also contains a disabled wordfilter example. If you enable
 it, install the challenge on the same bitsocial-cli instance first:
 
 ```bash
-bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
 ```
 
 See [`docker-compose.standalone.example.yml`](docker-compose.standalone.example.yml) for the configuration.
@@ -316,7 +340,7 @@ The bundled preset contains a commented example with 4chan's classic filters,
 reply content, comment-edit content, and post titles. To enable it for a new
 board:
 
-1. Install `@bitsocial/wordfilter-challenge@0.3.0` on the bitsocial-cli instance
+1. Install `@bitsocial/wordfilter-challenge@0.3.3` on the bitsocial-cli instance
    that hosts the community.
 2. Run `5chan board add ADDRESS --interactive-apply-defaults`.
 3. Choose **Modify**, uncomment the wordfilter challenge object, review the
@@ -345,7 +369,7 @@ editing an existing community's `settings.challenges` array:
 The two contract options must remain in `publicOptions`: publishing clients
 need them to produce text the community will accept. Field paths start with
 the publication type (`comment.content`, `commentEdit.content`,
-`vote.author.displayName`, ...), as required by wordfilter-challenge 0.3.0;
+`vote.author.displayName`, ...), as required by wordfilter-challenge 0.3.0 and newer;
 bare paths such as `content` are rejected when the configuration is saved, and
 clients written against the 0.2.0 bare-path format do not apply prefixed paths,
 so their posts are rejected until they are updated. Rules are literal and

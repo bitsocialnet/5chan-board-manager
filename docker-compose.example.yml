@@ -10,7 +10,7 @@
 #   # (without it, `5chan board add --apply-defaults` is rejected by the RPC server):
 #   docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 #   # Optional: install this before enabling the commented wordfilter preset example:
-#   docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+#   docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
 #   # Now add boards via 5chan board add (see README.md)
 #
 # View logs:
@@ -20,6 +20,8 @@ services:
   bitsocial:
     # Pinned: the board manager needs bitsocial-cli 0.20.0 or newer (its pkc-js 0.0.165 passes
     # page sorts the logger that the default preset's @pkcprotocol/active-page-sort uses)
+    # Upgrading an existing stack to 0.22.0: also reinstall spam-blocker@0.1.20 (and
+    # wordfilter@0.3.3 if installed), see "Upgrading to bitsocial-cli 0.22.0" in README.md
     image: ghcr.io/bitsocialnet/bitsocial-cli:0.22.0
     container_name: 5chan-bitsocial-cli
     restart: unless-stopped

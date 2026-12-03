@@ -134,16 +134,20 @@ describe('community defaults preset loading', () => {
     expect(fieldNames).toEqual(['comment.content', 'comment.title', 'commentEdit.content'])
     const publicationTypes = ['comment', 'vote', 'commentEdit', 'commentModeration', 'communityEdit']
     for (const fieldName of fieldNames) expect(publicationTypes).toContain(fieldName.split('.')[0])
-    expect(rawPreset).toContain('wordfilter-challenge@0.3.0')
+    expect(rawPreset).toContain('wordfilter-challenge@0.3.3')
     expect(preset.boardSettings.settings?.challenges).not.toContainEqual(
       expect.objectContaining({ name: '@bitsocial/wordfilter-challenge' }),
     )
   })
 
-  it('pins every spam-blocker install command to 0.1.20, the first release that works with pkc-js 0.0.171', () => {
+  it('pins every challenge install command to the first release that works with pkc-js 0.0.171', () => {
     // pkc-js 0.0.171 (bitsocial-cli 0.22.0) no longer passes challengeSettings to challenge
-    // hooks. spam-blocker 0.1.19 and older read it there, so the node refuses every edit of
-    // a board whose preset names them. Each documented install command must pin 0.1.20.
+    // hooks. spam-blocker 0.1.19 and wordfilter 0.3.2 and older read it there: the node then
+    // refuses every edit of a board using spam-blocker, and wordfilter filters nothing.
+    const pins: Record<string, string> = {
+      '@bitsocial/spam-blocker-challenge': '0.1.20',
+      '@bitsocial/wordfilter-challenge': '0.3.3',
+    }
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
     const files = [
       'README.md',
@@ -152,12 +156,19 @@ describe('community defaults preset loading', () => {
       'src/presets/community-defaults.jsonc',
       '.github/workflows/ci-docker-compose.yml',
     ]
+    const seen = new Set<string>()
     for (const file of files) {
       const text = readFileSync(join(repoRoot, file), 'utf8')
-      const installs = [...text.matchAll(/challenge install (@bitsocial\/spam-blocker-challenge(?:@\d+(?:\.\d+)*)?)/g)].map((m) => m[1])
-      expect(installs.length, file).toBeGreaterThan(0)
-      for (const spec of installs) expect(spec, file).toBe('@bitsocial/spam-blocker-challenge@0.1.20')
+      for (const [pkg, version] of Object.entries(pins)) {
+        const escaped = pkg.replace(/[/.-]/g, '\\$&')
+        const pattern = new RegExp(`challenge install (${escaped}(?:@\\d+(?:\\.\\d+)*)?)`, 'g')
+        for (const [, spec] of text.matchAll(pattern)) {
+          seen.add(pkg)
+          expect(spec, file).toBe(`${pkg}@${version}`)
+        }
+      }
     }
+    expect([...seen].sort()).toEqual(Object.keys(pins).sort())
   })
 
   it('ships the comment.gallery features switched off, as keys the installed pkc-js declares', async () => {
