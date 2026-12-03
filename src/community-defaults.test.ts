@@ -159,6 +159,11 @@ describe('community defaults preset loading', () => {
     const seen = new Set<string>()
     for (const file of files) {
       const text = readFileSync(join(repoRoot, file), 'utf8')
+      // A newly documented challenge must be added to pins, after checking which of its
+      // releases works with the pkc-js that the pinned bitsocial-cli ships.
+      for (const [, pkg] of text.matchAll(/challenge install (@?[\w.-]+(?:\/[\w.-]+)?)/g)) {
+        expect(Object.keys(pins), `${file}: ${pkg}`).toContain(pkg)
+      }
       for (const [pkg, version] of Object.entries(pins)) {
         const escaped = pkg.replace(/[/.-]/g, '\\$&')
         const pattern = new RegExp(`challenge install (${escaped}(?:@\\d+(?:\\.\\d+)*)?)`, 'g')
