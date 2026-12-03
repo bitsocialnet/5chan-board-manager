@@ -134,19 +134,19 @@ describe('community defaults preset loading', () => {
     expect(fieldNames).toEqual(['comment.content', 'comment.title', 'commentEdit.content'])
     const publicationTypes = ['comment', 'vote', 'commentEdit', 'commentModeration', 'communityEdit']
     for (const fieldName of fieldNames) expect(publicationTypes).toContain(fieldName.split('.')[0])
-    expect(rawPreset).toContain('wordfilter-challenge@0.3.3')
+    expect(rawPreset).toContain('wordfilter-challenge@0.4.0')
     expect(preset.boardSettings.settings?.challenges).not.toContainEqual(
       expect.objectContaining({ name: '@bitsocial/wordfilter-challenge' }),
     )
   })
 
-  it('pins every challenge install command to the first release that works with pkc-js 0.0.171', () => {
+  it('pins every challenge install command to a release that works with pkc-js 0.0.171', () => {
     // pkc-js 0.0.171 (bitsocial-cli 0.22.0) no longer passes challengeSettings to challenge
     // hooks. spam-blocker 0.1.19 and wordfilter 0.3.2 and older read it there: the node then
     // refuses every edit of a board using spam-blocker, and wordfilter filters nothing.
     const pins: Record<string, string> = {
       '@bitsocial/spam-blocker-challenge': '0.1.20',
-      '@bitsocial/wordfilter-challenge': '0.3.3',
+      '@bitsocial/wordfilter-challenge': '0.4.0',
     }
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
     const files = [

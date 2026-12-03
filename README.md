@@ -140,7 +140,7 @@ docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocke
 docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
 # Optional: install this before enabling the wordfilter preset example
-docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 
 # Now add boards via 5chan board add (see Config Directory Layout above)
 ```
@@ -169,7 +169,7 @@ docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocke
 docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
 # Optional: install this before enabling the wordfilter preset example
-docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 
 # Create a community (copy the created address from output)
 docker compose exec bitsocial bitsocial community create \
@@ -206,7 +206,7 @@ standalone node run the `bitsocial` commands directly):
 docker compose pull && docker compose up -d
 docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 # only if you installed wordfilter:
-docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 ```
 
 #### Standalone (bitsocial-cli already running)
@@ -247,7 +247,7 @@ The bundled preset also contains a disabled wordfilter example. If you enable
 it, install the challenge on the same bitsocial-cli instance first:
 
 ```bash
-bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
+bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 ```
 
 See [`docker-compose.standalone.example.yml`](docker-compose.standalone.example.yml) for the configuration.
@@ -340,7 +340,7 @@ The bundled preset contains a commented example with 4chan's classic filters,
 reply content, comment-edit content, and post titles. To enable it for a new
 board:
 
-1. Install `@bitsocial/wordfilter-challenge@0.3.3` on the bitsocial-cli instance
+1. Install `@bitsocial/wordfilter-challenge@0.4.0` on the bitsocial-cli instance
    that hosts the community.
 2. Run `5chan board add ADDRESS --interactive-apply-defaults`.
 3. Choose **Modify**, uncomment the wordfilter challenge object, review the

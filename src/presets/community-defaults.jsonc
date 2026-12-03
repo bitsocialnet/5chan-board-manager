@@ -129,7 +129,7 @@
         // Optional wordfilter. This stays commented out so upgrading the board
         // manager never changes a board's published text policy automatically.
         // Before enabling it, install the challenge in bitsocial-cli:
-        //   bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.3
+        //   bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
         // Also make sure every intended publishing client supports the
         // wordfilter/v1 contract; older clients will be rejected rather than
         // publishing an unfiltered word.
