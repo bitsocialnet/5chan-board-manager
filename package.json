@@ -75,5 +75,8 @@
     "commitizen": {
       "path": "cz-conventional-changelog"
     }
+  },
+  "overrides": {
+    "protobufjs@6": "7.6.5"
   }
 }
