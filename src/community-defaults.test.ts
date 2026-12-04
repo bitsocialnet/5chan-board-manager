@@ -142,8 +142,9 @@ describe('community defaults preset loading', () => {
 
   it('pins every challenge install command to a release that works with pkc-js 0.0.171', () => {
     // pkc-js 0.0.171 (bitsocial-cli 0.22.0) no longer passes challengeSettings to challenge
-    // hooks. spam-blocker 0.1.19 and wordfilter 0.3.2 and older read it there: the node then
-    // refuses every edit of a board using spam-blocker, and wordfilter filters nothing.
+    // hooks. spam-blocker 0.1.19 and wordfilter 0.3.2 and older read it there: spam-blocker
+    // then ignores its configured options, and wordfilter filters nothing and fails its
+    // settings check, so the node refuses every edit of a board that uses it.
     const pins: Record<string, string> = {
       '@bitsocial/spam-blocker-challenge': '0.1.20',
       '@bitsocial/wordfilter-challenge': '0.4.0',

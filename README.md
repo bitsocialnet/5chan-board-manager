@@ -192,11 +192,14 @@ bitsocial-cli 0.22.0 ships pkc-js 0.0.171, which stopped passing
 older bitsocial-cli read it from there, and they stay in the `bitsocial-data`
 volume when you change the image tag:
 
-- **spam-blocker 0.1.19 or older** rejects its settings. pkc-js 0.0.171 checks
-  every entry of `settings.challenges` on each community edit, so the node
-  refuses every edit of a board that uses it, including the manager's own.
-- **wordfilter 0.3.2 or older** sees no rules. Enabling it fails, and a board
-  that already has it approves every publication without filtering anything.
+- **spam-blocker 0.1.19 or older** gets no options and runs on its defaults.
+  The default preset sets no spam-blocker options, so its boards behave the
+  same; options you set yourself (`countryBlacklist`, `blockVpn`, ...) are
+  silently ignored.
+- **wordfilter 0.3.2 or older** sees no rules, so a board that has it approves
+  every publication without filtering anything. Its settings check also fails,
+  and pkc-js 0.0.171 runs every entry's check on each community edit, so the
+  node refuses every edit of that board, including the manager's own.
 
 Upgrade the challenges together with the image (full stack shown; on a
 standalone node run the `bitsocial` commands directly):
