@@ -20,7 +20,8 @@
 # has no bump limit and no sage) or pass --skip-apply-defaults.
 #
 # The preset also contains a disabled wordfilter example. Before enabling it,
-# install the challenge on the external bitsocial-cli instance:
+# install the challenge on the external bitsocial-cli instance (wordfilter 0.4.0
+# needs bitsocial-cli 0.22.0 or newer):
 #   bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 #
 # View logs:

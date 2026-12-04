@@ -139,7 +139,7 @@ docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocke
 # preset or always use --skip-apply-defaults):
 docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
-# Optional: install this before enabling the wordfilter preset example
+# Optional (bitsocial-cli 0.22.0 or newer): install this before enabling the wordfilter preset example
 docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 
 # Now add boards via 5chan board add (see Config Directory Layout above)
@@ -168,7 +168,7 @@ docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocke
 # Install the bump-order page sort referenced by the default preset
 docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
-# Optional: install this before enabling the wordfilter preset example
+# Optional (bitsocial-cli 0.22.0 or newer): install this before enabling the wordfilter preset example
 docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 
 # Create a community (copy the created address from output)
@@ -247,7 +247,9 @@ bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 Without it, remove the `@pkcprotocol/active-page-sort` entry from `settings.pages.posts` in your preset or use `--skip-apply-defaults`. The board then has no bump limit and no sage (see [Feature 2](#feature-2-bump-limit-and-sage)).
 
 The bundled preset also contains a disabled wordfilter example. If you enable
-it, install the challenge on the same bitsocial-cli instance first:
+it, install the challenge on the same bitsocial-cli instance first. Wordfilter
+0.4.0 needs bitsocial-cli 0.22.0 or newer (pkc-js 0.0.171); the rest of the
+board manager still works with 0.20.0:
 
 ```bash
 bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
@@ -344,7 +346,7 @@ reply content, comment-edit content, and post titles. To enable it for a new
 board:
 
 1. Install `@bitsocial/wordfilter-challenge@0.4.0` on the bitsocial-cli instance
-   that hosts the community.
+   that hosts the community. It needs bitsocial-cli 0.22.0 or newer.
 2. Run `5chan board add ADDRESS --interactive-apply-defaults`.
 3. Choose **Modify**, uncomment the wordfilter challenge object, review the
    rule, then save the preset.

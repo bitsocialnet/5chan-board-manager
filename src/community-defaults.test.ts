@@ -167,7 +167,8 @@ describe('community defaults preset loading', () => {
       }
       for (const [pkg, version] of Object.entries(pins)) {
         const escaped = pkg.replace(/[/.-]/g, '\\$&')
-        const pattern = new RegExp(`challenge install (${escaped}(?:@\\d+(?:\\.\\d+)*)?)`, 'g')
+        // The whole spec, prerelease or build suffix included, so @0.1.20-rc.1 does not pass as 0.1.20
+        const pattern = new RegExp(`challenge install (${escaped}(?:@[\\w.+-]*\\w)?)`, 'g')
         for (const [, spec] of text.matchAll(pattern)) {
           seen.add(pkg)
           expect(spec, file).toBe(`${pkg}@${version}`)
