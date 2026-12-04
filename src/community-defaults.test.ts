@@ -162,13 +162,13 @@ describe('community defaults preset loading', () => {
       const text = readFileSync(join(repoRoot, file), 'utf8')
       // A newly documented challenge must be added to pins, after checking which of its
       // releases works with the pkc-js that the pinned bitsocial-cli ships.
-      for (const [, pkg] of text.matchAll(/challenge install (@?[\w.-]+(?:\/[\w.-]+)?)/g)) {
+      for (const [, pkg] of text.matchAll(/challenge install ["']?(@?[\w.-]+(?:\/[\w.-]+)?)/g)) {
         expect(Object.keys(pins), `${file}: ${pkg}`).toContain(pkg)
       }
       for (const [pkg, version] of Object.entries(pins)) {
         const escaped = pkg.replace(/[/.-]/g, '\\$&')
         // The whole spec, prerelease or build suffix included, so @0.1.20-rc.1 does not pass as 0.1.20
-        const pattern = new RegExp(`challenge install (${escaped}(?:@[\\w.+-]*\\w)?)`, 'g')
+        const pattern = new RegExp(`challenge install ["']?(${escaped}(?:@[\\w.+-]*\\w)?)`, 'g')
         for (const [, spec] of text.matchAll(pattern)) {
           seen.add(pkg)
           expect(spec, file).toBe(`${pkg}@${version}`)
