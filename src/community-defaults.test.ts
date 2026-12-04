@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 
 vi.mock('./pkc-rpc.js', () => ({
@@ -134,10 +134,48 @@ describe('community defaults preset loading', () => {
     expect(fieldNames).toEqual(['comment.content', 'comment.title', 'commentEdit.content'])
     const publicationTypes = ['comment', 'vote', 'commentEdit', 'commentModeration', 'communityEdit']
     for (const fieldName of fieldNames) expect(publicationTypes).toContain(fieldName.split('.')[0])
-    expect(rawPreset).toContain('wordfilter-challenge@0.3.0')
+    expect(rawPreset).toContain('wordfilter-challenge@0.4.0')
     expect(preset.boardSettings.settings?.challenges).not.toContainEqual(
       expect.objectContaining({ name: '@bitsocial/wordfilter-challenge' }),
     )
+  })
+
+  it('pins every challenge install command to a release that works with pkc-js 0.0.171', () => {
+    // pkc-js 0.0.171 (bitsocial-cli 0.22.0) no longer passes challengeSettings to challenge
+    // hooks. spam-blocker 0.1.19 and wordfilter 0.3.2 and older read it there: spam-blocker
+    // then ignores its configured options, and wordfilter filters nothing and fails its
+    // settings check, so the node refuses every edit of a board that uses it.
+    const pins: Record<string, string> = {
+      '@bitsocial/spam-blocker-challenge': '0.1.20',
+      '@bitsocial/wordfilter-challenge': '0.4.0',
+    }
+    const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
+    const files = [
+      'README.md',
+      'docker-compose.example.yml',
+      'docker-compose.standalone.example.yml',
+      'src/presets/community-defaults.jsonc',
+      '.github/workflows/ci-docker-compose.yml',
+    ]
+    const seen = new Set<string>()
+    for (const file of files) {
+      const text = readFileSync(join(repoRoot, file), 'utf8')
+      // A newly documented challenge must be added to pins, after checking which of its
+      // releases works with the pkc-js that the pinned bitsocial-cli ships.
+      for (const [, pkg] of text.matchAll(/challenge install ["']?(@?[\w.-]+(?:\/[\w.-]+)?)/g)) {
+        expect(Object.keys(pins), `${file}: ${pkg}`).toContain(pkg)
+      }
+      for (const [pkg, version] of Object.entries(pins)) {
+        const escaped = pkg.replace(/[/.-]/g, '\\$&')
+        // The whole spec, prerelease or build suffix included, so @0.1.20-rc.1 does not pass as 0.1.20
+        const pattern = new RegExp(`challenge install ["']?(${escaped}(?:@[\\w.+-]*\\w)?)`, 'g')
+        for (const [, spec] of text.matchAll(pattern)) {
+          seen.add(pkg)
+          expect(spec, file).toBe(`${pkg}@${version}`)
+        }
+      }
+    }
+    expect([...seen].sort()).toEqual(Object.keys(pins).sort())
   })
 
   it('ships the comment.gallery features switched off, as keys the installed pkc-js declares', async () => {

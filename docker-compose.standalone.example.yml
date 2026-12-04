@@ -9,7 +9,7 @@
 # IMPORTANT: the default preset (src/presets/community-defaults.jsonc) references
 # @bitsocial/spam-blocker-challenge. If you plan to use `5chan board add
 # --apply-defaults`, install the challenge on your bitsocial-cli instance first:
-#   bitsocial challenge install @bitsocial/spam-blocker-challenge
+#   bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 # Otherwise remove both spam-blocker entries from your preset (they are marked
 # optional in the file) or pass --skip-apply-defaults.
 #
@@ -20,8 +20,9 @@
 # has no bump limit and no sage) or pass --skip-apply-defaults.
 #
 # The preset also contains a disabled wordfilter example. Before enabling it,
-# install the challenge on the external bitsocial-cli instance:
-#   bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+# install the challenge on the external bitsocial-cli instance (wordfilter 0.4.0
+# needs bitsocial-cli 0.22.0 or newer):
+#   bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 #
 # View logs:
 #   docker compose logs -f 5chan
