@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.2...v0.3.3) (2026-12-04)
+
+### Bug Fixes
+
+* **deps:** upgrade pkc-js to 0.0.172 and bitsocial-cli to 0.22.0, pin compatible challenges, drop security overrides ([#36](https://github.com/bitsocialnet/5chan-board-manager/issues/36)) ([959ea60](https://github.com/bitsocialnet/5chan-board-manager/commit/959ea6054dce7262cff4eae2d130c509b0f89f5d))
+
 ## [0.3.2](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.1...v0.3.2) (2026-12-01)
 
 ### Bug Fixes
