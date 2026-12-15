@@ -99,6 +99,10 @@ export default async function setup(): Promise<() => Promise<void>> {
         key: 'e2e-hosted-names',
         provider: 'in-process',
         canResolve: ({ name }) => name.endsWith('.bso'),
+        // pkc-js >=0.0.175 only resolves a name after its resolver confirms the
+        // supplied spelling is already canonical. This in-process registry accepts
+        // the .bso names exactly as the e2e helpers write them.
+        normalize: ({ name }) => name,
         resolve: async ({ name }) => {
           const registry = JSON.parse(readFileSync(nameRegistryPath, 'utf8')) as Record<string, string>
           return registry[name] ? { publicKey: registry[name] } : undefined

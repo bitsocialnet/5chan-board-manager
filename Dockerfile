@@ -1,5 +1,5 @@
 # ---- Builder stage ----
-FROM node:22-slim AS builder
+FROM node:24.24.0-slim AS builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 make g++ && rm -rf /var/lib/apt/lists/*
 
@@ -16,7 +16,7 @@ COPY tsconfig.json ./
 RUN npm run build
 
 # ---- Production dependencies ----
-FROM node:22-slim AS deps
+FROM node:24.24.0-slim AS deps
 
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates python3 make g++ && rm -rf /var/lib/apt/lists/*
 
@@ -26,7 +26,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --ignore-scripts && npm rebuild
 
 # ---- Runtime stage ----
-FROM node:22-slim
+FROM node:24.24.0-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends tini git ca-certificates nano && rm -rf /var/lib/apt/lists/*
 
