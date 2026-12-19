@@ -219,13 +219,20 @@ If you **already** have bitsocial-cli running separately (on the host, in anothe
 ```bash
 cp docker-compose.standalone.example.yml docker-compose.yml
 # Edit PKC_RPC_WS_URL in docker-compose.yml — replace YOUR-AUTH-KEY with
-# your bitsocial-cli auth key (find it with: docker logs <bitsocial-container> 2>&1 | grep "secret auth key")
+# your bitsocial-cli auth key (see below for where to find it)
 docker compose up -d
+```
+
+The auth key is in the `auth-key` file of bitsocial-cli's data directory. bitsocial-cli 0.27.0 and newer no longer print it in their logs:
+
+```bash
+docker exec <bitsocial-container> cat /data/bitsocial/auth-key  # bitsocial-cli in a container
+cat ~/.local/share/bitsocial/auth-key                           # bitsocial-cli on a Linux host
 ```
 
 Set `PKC_RPC_WS_URL` to the address of your existing instance, **including the auth key** as a path segment:
 
-- **bitsocial-cli on the host (no container):** Use `ws://host.docker.internal:9138/YOUR-AUTH-KEY`. The example compose file includes `extra_hosts: ["host.docker.internal:host-gateway"]` so this works on Linux, macOS, and Windows.
+- **bitsocial-cli on the host (no container):** Use `ws://host.docker.internal:9138/YOUR-AUTH-KEY`. The example compose file includes `extra_hosts: ["host.docker.internal:host-gateway"]` so this works on Linux, macOS, and Windows. bitsocial-cli 0.26.0 and newer only accept connections from the host itself by default, so start the daemon with `bitsocial daemon --pkcRpcUrl ws://0.0.0.0:9138`. Other machines that can reach port 9138 can then connect too, if they have the auth key.
 - **bitsocial-cli in another Docker container/network:** Use the container or service name, e.g. `ws://bitsocial:9138/YOUR-AUTH-KEY`, and make sure both containers share the same Docker network.
 
 **You must install the spam-blocker challenge on your bitsocial-cli instance**, because the default preset (`src/presets/community-defaults.jsonc`) references it and `5chan board add --apply-defaults` will be rejected by the PKC RPC server if the challenge is missing:

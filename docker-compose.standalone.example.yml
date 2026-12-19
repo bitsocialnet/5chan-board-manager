@@ -37,8 +37,11 @@ services:
     volumes:
       - 5chan-data:/data
     environment:
-      # Append your bitsocial-cli auth key to the URL.
-      # Find it with: docker logs <bitsocial-container> 2>&1 | grep "secret auth key"
+      # Append your bitsocial-cli auth key to the URL. It is in the auth-key file of its data directory:
+      #   in a container:  docker exec <bitsocial-container> cat /data/bitsocial/auth-key
+      #   on a Linux host: cat ~/.local/share/bitsocial/auth-key
+      # bitsocial-cli 0.26.0 or newer on the host (no container) only accepts connections from the host
+      # itself by default. Start it with: bitsocial daemon --pkcRpcUrl ws://0.0.0.0:9138
       - PKC_RPC_WS_URL=ws://host.docker.internal:9138/YOUR-AUTH-KEY
       # Daemon debug logging — flows into `5chan logs`. Set to "" to silence.
       - DEBUG=bitsocial:5chan-board-manager*
