@@ -42,6 +42,7 @@ services:
       #   on a Linux host: cat ~/.local/share/bitsocial/auth-key
       # bitsocial-cli 0.26.0 or newer on the host (no container) only accepts connections from the host
       # itself by default. Start it with: bitsocial daemon --pkcRpcUrl ws://0.0.0.0:9138
+      # and block port 9138 from other networks: ws:// sends the auth key unencrypted.
       - PKC_RPC_WS_URL=ws://host.docker.internal:9138/YOUR-AUTH-KEY
       # Daemon debug logging — flows into `5chan logs`. Set to "" to silence.
       - DEBUG=bitsocial:5chan-board-manager*
