@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.5](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.4...v0.3.5) (2026-12-19)
+
+### Bug Fixes
+
+* **deps:** upgrade @pkcprotocol/pkc-js 0.0.189 -> 0.0.194 ([#39](https://github.com/bitsocialnet/5chan-board-manager/issues/39)) ([e0a88a1](https://github.com/bitsocialnet/5chan-board-manager/commit/e0a88a18f12d6672d8d7e0019f226fbf4e783a2f))
+
 ## [0.3.4](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.3...v0.3.4) (2026-12-15)
 
 ### Bug Fixes
