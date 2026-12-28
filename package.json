@@ -75,5 +75,19 @@
     "commitizen": {
       "path": "cz-conventional-changelog"
     }
+  },
+  "overrides": {
+    "node-forge": "1.5.0",
+    "probe-image-size": "7.5.0",
+    "release-it": {
+      "semver": "7.8.6",
+      "undici": "6.29.1"
+    },
+    "@oclif/core": {
+      "minimatch": "11.0.10"
+    },
+    "get-uri": {
+      "basic-ftp": "6.2.4"
+    }
   }
 }
