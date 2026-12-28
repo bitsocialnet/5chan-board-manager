@@ -76,6 +76,35 @@ describe('logs command — one-shot', () => {
     dirs.length = 0
   })
 
+  it('filters a whole run by level and time before tailing in numeric part order', async () => {
+    const run = '5chan_daemon_2026-04-24T10-00-00.000Z'
+    const record = (seq: number, when = T2, level = 'error') => JSON.stringify({
+      seq, time: Date.parse(when), level, namespace: 'test', tags: { publicKey: 'key' }, msg: 'item ' + seq,
+    }) + '\n'
+    const dir = tmpLogDir(record(1, T1) + record(2), run + '.jsonl')
+    writeFileSync(join(dir, run + '.2.jsonl'), record(3))
+    writeFileSync(join(dir, run + '.10.jsonl'), record(4) + record(5, T3, 'log') + record(6, T4))
+    const { stdout, error } = await runLogs([
+      '--logPath', dir, '--since', T2, '--until', T3, '--level', 'error', '-n', '2', '--json', '--color',
+    ])
+    expect(error).toBeUndefined()
+    const rows = stdout.trim().split('\n').map(line => JSON.parse(line))
+    expect(rows.map(row => row.seq)).toEqual([3, 4])
+    expect(rows[1]).toMatchObject({ tags: { publicKey: 'key' }, level: 'error' })
+  })
+
+  it('colors text on request, preserves searchable tags, and skips malformed records', async () => {
+    const item = JSON.stringify({ seq: 1, time: Date.parse(T1), level: 'trace', namespace: 'test', tags: { cid: 'first' }, msg: 'seen' })
+    const dir = tmpLogDir('broken\n' + item + '\n{"incomplete":', '5chan_daemon_2026-04-24T10-00-00.000Z.jsonl')
+    const plain = await runLogs(['--logPath', dir, '--no-color'])
+    expect(plain.stdout).toBe('[' + T1 + '] test:trace [cid=first] seen\n')
+    const color = await runLogs(['--logPath', dir, '--color', '--stderr'])
+    expect(color.stdout).toContain('\x1b[')
+    expect(color.stdout).toContain('[cid=first] seen')
+    expect((await runLogs(['--logPath', dir, '--stdout'])).stdout).toBe('')
+    expect((await runLogs(['--logPath', dir, '-n', '0'])).stdout).toBe('')
+  })
+
   it('dumps all entries by default', async () => {
     const dir = tmpLogDir()
     const { stdout, error } = await runLogs(['--logPath', dir])

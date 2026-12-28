@@ -2,13 +2,13 @@ import { asRpcError } from './rpc-error.js'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
-import Logger from '@pkcprotocol/pkc-logger'
+import { daemonLogger } from './daemon-logger.js'
 import { startBoardManager } from './board-manager.js'
 import { loadConfig, globalConfigPath } from './config-manager.js'
 import { resolveBoardManagerOptions } from './multi-config.js'
 import type { BoardManagerResult, InvalidBoardConfig, MultiBoardConfig } from './types.js'
 
-const log = Logger({ namespace: 'bitsocial:5chan-board-manager' })
+const log = daemonLogger.child({ namespace: 'bitsocial:5chan-board-manager' })
 
 /**
  * A board whose manager failed to start is retried by the reconcile loop, first after this

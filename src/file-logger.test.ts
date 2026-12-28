@@ -4,7 +4,8 @@ import { join, resolve, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { getNewLogfileByEvacuatingOldLogsIfNeeded } from './file-logger.js'
+import { createLogWriter, listLogFiles } from './log-files.js'
+import { statSync, symlinkSync } from 'node:fs'
 
 const dirs: string[] = []
 
@@ -19,70 +20,76 @@ afterEach(() => {
   dirs.length = 0
 })
 
-describe('getNewLogfileByEvacuatingOldLogsIfNeeded', () => {
-  it('creates the directory if it does not exist', async () => {
-    const base = tmp()
-    const logPath = join(base, 'nested', 'log')
-    const result = await getNewLogfileByEvacuatingOldLogsIfNeeded(logPath)
-    expect(existsSync(logPath)).toBe(true)
-    expect(result.logFilePath.startsWith(logPath)).toBe(true)
-    expect(result.logFilePath).toMatch(/5chan_daemon_.*\.log$/)
-    expect(result.deletedLogFile).toBeUndefined()
-  })
+describe('rotated daemon logs', () => {
+  const entry = { time: 123, level: 'log', namespace: 'test', tags: {}, msg: '文'.repeat(10) } as const
 
-  it('returns a new path matching 5chan_daemon_<ISO>.log', async () => {
-    const logPath = tmp()
-    const result = await getNewLogfileByEvacuatingOldLogsIfNeeded(logPath)
-    expect(result.logFilePath).toMatch(/5chan_daemon_\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}\.\d{3}Z\.log$/)
-  })
-
-  it('does not delete anything when fewer than 5 files exist', async () => {
-    const logPath = tmp()
-    for (let i = 0; i < 4; i++) {
-      writeFileSync(join(logPath, `5chan_daemon_2026-04-24T10-0${i}-00.000Z.log`), 'x')
+  it('creates private files and rotates by byte size without splitting records', () => {
+    const dir = join(tmp(), 'nested', 'log')
+    const log = createLogWriter(dir, { fileBytes: 195 })
+    for (let i = 0; i < 12; i++) log.write(entry)
+    log.close()
+    const files = listLogFiles(dir)
+    expect(files.map(file => file.part)).toEqual(Array.from({ length: 12 }, (_, i) => i))
+    expect(files[0]!.filename).toMatch(/Z\.jsonl$/)
+    expect(files[1]!.filename).toMatch(/Z\.1\.jsonl$/)
+    for (const [i, file] of files.entries()) {
+      expect(statSync(file.filename).mode & 0o777).toBe(0o600)
+      expect(JSON.parse(readFileSync(file.filename, 'utf8'))).toEqual({ ...entry, seq: i + 1 })
     }
-    const result = await getNewLogfileByEvacuatingOldLogsIfNeeded(logPath)
-    expect(result.deletedLogFile).toBeUndefined()
-    expect(readdirSync(logPath).filter(n => n.startsWith('5chan_daemon_')).length).toBe(4)
   })
 
-  it('deletes the oldest file when 5 files exist', async () => {
-    const logPath = tmp()
-    const names = [
-      '5chan_daemon_2026-04-24T10-00-00.000Z.log',
-      '5chan_daemon_2026-04-24T10-01-00.000Z.log',
-      '5chan_daemon_2026-04-24T10-02-00.000Z.log',
-      '5chan_daemon_2026-04-24T10-03-00.000Z.log',
-      '5chan_daemon_2026-04-24T10-04-00.000Z.log',
-    ]
-    for (const n of names) writeFileSync(join(logPath, n), 'x')
-    const result = await getNewLogfileByEvacuatingOldLogsIfNeeded(logPath)
-    expect(result.deletedLogFile).toBe(names[0])
-    expect(existsSync(join(logPath, names[0]!))).toBe(false)
-    expect(existsSync(join(logPath, names[1]!))).toBe(true)
+  it('moves past an occupied rotation path without writing through it or losing the entry', () => {
+    const dir = tmp()
+    const log = createLogWriter(dir, { fileBytes: 120 })
+    const other = join(dir, 'keep')
+    try {
+      log.write(entry)
+      writeFileSync(other, 'keep')
+      symlinkSync(other, log.logFilePath.replace(/\.jsonl$/, '.1.jsonl'))
+      log.write({ ...entry, msg: 'still here' })
+    } finally { log.close() }
+    const files = listLogFiles(dir)
+    expect(files.map(f => f.part)).toEqual([0, 2])
+    expect(JSON.parse(readFileSync(files[1]!.filename, 'utf8'))).toEqual({ ...entry, seq: 2, msg: 'still here' })
+    expect(readFileSync(other, 'utf8')).toBe('keep')
   })
 
-  it('deletes only one file per call even when far over capacity', async () => {
-    const logPath = tmp()
-    const names: string[] = []
-    for (let i = 0; i < 8; i++) {
-      const n = `5chan_daemon_2026-04-24T10-0${i}-00.000Z.log`
-      names.push(n)
-      writeFileSync(join(logPath, n), 'x')
+  it('keeps logging after a 20 MB part fills up', () => {
+    const dir = tmp()
+    const log = createLogWriter(dir)
+    log.write({ ...entry, msg: 'x'.repeat(20_000_000) })
+    log.write({ ...entry, msg: 'after rotation' })
+    log.close()
+    const files = listLogFiles(dir)
+    expect(files).toHaveLength(2)
+    expect(readFileSync(files[1]!.filename, 'utf8')).toContain('after rotation')
+  })
+
+  it('keeps five runs, pruning whole old runs including older text files', () => {
+    const dir = tmp()
+    for (let i = 0; i < 7; i++) {
+      const prefix = '5chan_daemon_2001-04-24T10-0' + i + '-00.000Z'
+      for (const suffix of i === 0 ? ['.log'] : ['.jsonl', '.1.jsonl']) writeFileSync(join(dir, prefix + suffix), 'x')
     }
-    const result = await getNewLogfileByEvacuatingOldLogsIfNeeded(logPath)
-    expect(result.deletedLogFile).toBe(names[0])
-    const remaining = readdirSync(logPath).filter(n => n.startsWith('5chan_daemon_'))
-    expect(remaining.length).toBe(7)
+    const log = createLogWriter(dir)
+    log.close()
+    const files = listLogFiles(dir)
+    expect(new Set(files.map(f => f.run)).size).toBe(5)
+    expect(files).toHaveLength(9)
+    expect(files[0]!.run).toContain('10-03-00')
   })
 
-  it('ignores non-5chan files in the directory', async () => {
-    const logPath = tmp()
-    writeFileSync(join(logPath, 'unrelated.txt'), 'x')
-    writeFileSync(join(logPath, 'bitsocial_cli_daemon_2026-01-01T00-00-00.000Z.log'), 'x')
-    const result = await getNewLogfileByEvacuatingOldLogsIfNeeded(logPath)
-    expect(result.deletedLogFile).toBeUndefined()
-    expect(existsSync(join(logPath, 'unrelated.txt'))).toBe(true)
+  it('prunes whole parts by total size without deleting unrelated files or symlinks', () => {
+    const dir = tmp()
+    const unrelated = join(dir, '5chan_daemon_notes.log')
+    const link = join(dir, '5chan_daemon_2001-04-24T10-00-00.000Z.log')
+    writeFileSync(unrelated, 'keep')
+    symlinkSync(unrelated, link)
+    const log = createLogWriter(dir, { fileBytes: 120, totalBytes: 235 })
+    for (let i = 0; i < 8; i++) log.write(entry)
+    log.close()
+    expect(listLogFiles(dir).map(f => f.part)).toEqual([6, 7])
+    expect(readFileSync(link, 'utf8')).toBe('keep')
   })
 })
 
@@ -115,13 +122,13 @@ describe('pipeDebugLogsToLogFile (subprocess)', () => {
     return { status: result.status, stdout: result.stdout, stderr: result.stderr }
   }
 
-  it('writes stdout with [ISO] [stdout] prefix and tees to terminal', async () => {
+  it('records stdout in JSONL and tees to terminal', async () => {
     const logPath = tmp()
     const script = `
       import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
-      const { logFile } = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      const { close } = await pipeDebugLogsToLogFile('__LOG_PATH__')
       process.stdout.write('hello stdout\\n')
-      await new Promise((r) => logFile.end(r))
+      close()
     `
     const result = runChildScript(script, logPath)
     expect(result.status).toBe(0)
@@ -129,58 +136,103 @@ describe('pipeDebugLogsToLogFile (subprocess)', () => {
     const files = readdirSync(logPath).filter(n => n.startsWith('5chan_daemon_'))
     expect(files.length).toBe(1)
     const content = readFileSync(join(logPath, files[0]!), 'utf-8')
-    expect(content).toMatch(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[stdout\] hello stdout/)
+    expect(JSON.parse(content)).toMatchObject({ seq: 1, level: 'log', namespace: 'stdout', msg: 'hello stdout' })
   })
 
   it('writes stderr to log file only (not to terminal)', async () => {
     const logPath = tmp()
     const script = `
       import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
-      const { logFile } = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      const { close } = await pipeDebugLogsToLogFile('__LOG_PATH__')
       process.stderr.write('hidden stderr\\n')
-      await new Promise((r) => logFile.end(r))
+      close()
     `
     const result = runChildScript(script, logPath)
     expect(result.status).toBe(0)
     expect(result.stderr).not.toContain('hidden stderr')
     const files = readdirSync(logPath).filter(n => n.startsWith('5chan_daemon_'))
     const content = readFileSync(join(logPath, files[0]!), 'utf-8')
-    expect(content).toMatch(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[stderr\] hidden stderr/)
+    expect(JSON.parse(content)).toMatchObject({ seq: 1, level: 'error', namespace: 'stderr', msg: 'hidden stderr' })
   })
 
-  it('captures debug() output into the log file via the debug hijack', async () => {
+  it('captures one structured logger entry with tags and no duplicate debug line', async () => {
     const logPath = tmp()
     const script = `
       import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
-      import Logger from '@pkcprotocol/pkc-logger'
-      const { logFile } = await pipeDebugLogsToLogFile('__LOG_PATH__')
-      const log = Logger({ namespace: '5chan:test' })
+      import { daemonLogger } from './dist/daemon-logger.js'
+      const { close } = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      const log = daemonLogger.child({ namespace: '5chan:test', tags: { publicKey: 'board' } })
       log('marker-pkc-event-xyz')
       // Give the debug line a tick to flush
       await new Promise((r) => setTimeout(r, 50))
-      await new Promise((r) => logFile.end(r))
+      close()
     `
     const result = runChildScript(script, logPath, { DEBUG: '5chan:*' })
     expect(result.status).toBe(0)
     const files = readdirSync(logPath).filter(n => n.startsWith('5chan_daemon_'))
     const content = readFileSync(join(logPath, files[0]!), 'utf-8')
     expect(content).toContain('marker-pkc-event-xyz')
-    expect(content).toMatch(/\[stderr\]/)
+    expect(JSON.parse(content)).toMatchObject({ namespace: '5chan:test', tags: { publicKey: 'board' }, msg: 'marker-pkc-event-xyz' })
+  })
+
+  it('keeps unrelated debug writes in order and restores both streams on close', () => {
+    const dir = tmp()
+    const result = runChildScript(`
+      import { createRequire } from 'node:module'
+      import { daemonLogger } from './dist/daemon-logger.js'
+      import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
+      const debug = createRequire(createRequire(import.meta.url).resolve('@pkcprotocol/pkc-logger'))('debug')
+      const external = debug('fixture:external')
+      const original = [process.stdout.write, process.stderr.write, debug.log]
+      const capture = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      external('before')
+      daemonLogger.child({ namespace: 'fixture:board' }).error('failed')
+      external('after')
+      capture.close()
+      capture.close()
+      if (original.some((fn, i) => fn !== [process.stdout.write, process.stderr.write, debug.log][i])) process.exitCode = 1
+      process.stderr.write('restored')
+    `, dir, { DEBUG: 'fixture:*' })
+    expect(result.status).toBe(0)
+    expect(result.stderr).toBe('restored')
+    const records = readFileSync(listLogFiles(dir)[0]!.filename, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { namespace: string; msg: string })
+    expect(records.map(entry => entry.namespace)).toEqual(['stderr', 'fixture:board', 'stderr'])
+    expect(records[0]?.msg).toContain('before')
+    expect(records[1]?.msg).toBe('failed')
+    expect(records[2]?.msg).toContain('after')
+  })
+
+  it('keeps split UTF-8 bytes independent for stdout and stderr', () => {
+    const dir = tmp()
+    const result = runChildScript(`
+      import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
+      const { close } = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      const out = Buffer.from('文')
+      const err = Buffer.from('🌻')
+      process.stdout.write(out.subarray(0, 1))
+      process.stderr.write(err.subarray(0, 2))
+      process.stdout.write(out.subarray(1))
+      process.stderr.write(err.subarray(2))
+      close()
+    `, dir)
+    expect(result.status).toBe(0)
+    const records = readFileSync(listLogFiles(dir)[0]!.filename, 'utf8').trim().split('\n').map(line => JSON.parse(line) as unknown)
+    expect(records).toMatchObject([{ namespace: 'stdout', msg: '文' }, { namespace: 'stderr', msg: '🌻' }])
   })
 
   it('does not double-timestamp continuation lines', async () => {
     const logPath = tmp()
     const script = `
       import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
-      const { logFile } = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      const { close } = await pipeDebugLogsToLogFile('__LOG_PATH__')
       process.stdout.write('line1\\nline2\\nline3\\n')
-      await new Promise((r) => logFile.end(r))
+      close()
     `
     const result = runChildScript(script, logPath)
     expect(result.status).toBe(0)
     const files = readdirSync(logPath).filter(n => n.startsWith('5chan_daemon_'))
     const content = readFileSync(join(logPath, files[0]!), 'utf-8')
-    const matches = content.match(/\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\] \[stdout\]/g) ?? []
+    const matches = content.trim().split('\n')
     expect(matches.length).toBe(1)
     expect(content).toContain('line1')
     expect(content).toContain('line2')
@@ -191,17 +243,17 @@ describe('pipeDebugLogsToLogFile (subprocess)', () => {
     const logPath = tmp()
     const script = `
       import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
-      const { logFile } = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      const { close } = await pipeDebugLogsToLogFile('__LOG_PATH__')
       process.stdout.write('')
       process.stdout.write('   \\n')
       process.stdout.write('real content\\n')
-      await new Promise((r) => logFile.end(r))
+      close()
     `
     const result = runChildScript(script, logPath)
     expect(result.status).toBe(0)
     const files = readdirSync(logPath).filter(n => n.startsWith('5chan_daemon_'))
     const content = readFileSync(join(logPath, files[0]!), 'utf-8')
-    const stdoutPrefixes = content.match(/\[stdout\]/g) ?? []
+    const stdoutPrefixes = content.match(/\"namespace\":\"stdout\"/g) ?? []
     expect(stdoutPrefixes.length).toBe(1)
     expect(content).toContain('real content')
   })

@@ -1,6 +1,6 @@
 import { connectToPkcRpc, watchRpcDisconnect } from './pkc-rpc.js'
 import { hostedCommunityByPublicKey } from './communities.js'
-import Logger from '@pkcprotocol/pkc-logger'
+import { daemonLogger } from './daemon-logger.js'
 import { closeSync, openSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadState, saveState, acquireLock } from './state.js'
@@ -8,7 +8,7 @@ import { DEFAULT_BUMP_LIMIT } from './defaults.js'
 import { ACTIVE_PAGE_SORT_NAME, archivingHoldAfterSortEdit, runsActivePageSort, withActivePageSortBumpLimit } from './page-sorts.js'
 import type { ArchivedThread, BoardManagerOptions, BoardManagerResult, BoardManagerState, Comment, CommentModeration, DeprecatedModerationReason, FileLock, ModerationReasons, Community, Signer, ThreadComment, Page, PKCInstance } from './types.js'
 
-const moduleLog = Logger({ namespace: 'bitsocial:5chan-board-manager:archiver' })
+const moduleLog = daemonLogger.child({ namespace: 'bitsocial:5chan-board-manager:archiver' })
 
 /**
  * The challengeverification reason pkc-js gives for a moderation of a comment the board has no

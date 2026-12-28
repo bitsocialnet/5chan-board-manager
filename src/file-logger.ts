@@ -1,154 +1,107 @@
-import fs from 'node:fs'
-import fsPromise from 'node:fs/promises'
-import path from 'node:path'
-import { EOL } from 'node:os'
-import { formatWithOptions } from 'node:util'
 import { createRequire } from 'node:module'
-import {
-  LOG_FILE_PREFIX,
-  LOG_FILE_SUFFIX,
-  LOG_FILE_CAPACITY,
-  LOG_FILE_MAX_BYTES,
-} from './defaults.js'
-
-export interface PipeResult {
-  logFilePath: string
-  logFile: fs.WriteStream
-  stdoutWrite: typeof process.stdout.write
-  stderrWrite: typeof process.stderr.write
-  restore: () => void
-}
-
-export interface EvacuationResult {
-  logFilePath: string
-  deletedLogFile?: string
-  logfilesCapacity: number
-}
-
-export async function getNewLogfileByEvacuatingOldLogsIfNeeded(logPath: string): Promise<EvacuationResult> {
-  try {
-    await fsPromise.mkdir(logPath, { recursive: true })
-  } catch (e) {
-    const err = e as NodeJS.ErrnoException
-    if (err.code !== 'EEXIST') throw e
-  }
-  const entries = await fsPromise.readdir(logPath, { withFileTypes: true })
-  const logFiles = entries.filter(
-    entry => entry.isFile() && entry.name.startsWith(LOG_FILE_PREFIX) && entry.name.endsWith(LOG_FILE_SUFFIX),
-  )
-  let deletedLogFile: string | undefined
-  if (logFiles.length >= LOG_FILE_CAPACITY) {
-    const logFileToDelete = logFiles.map(f => f.name).sort()[0]!
-    deletedLogFile = logFileToDelete
-    await fsPromise.rm(path.join(logPath, logFileToDelete))
-  }
-  const newName = `${LOG_FILE_PREFIX}${new Date().toISOString().replace(/:/g, '-')}${LOG_FILE_SUFFIX}`
-  return {
-    logFilePath: path.join(logPath, newName),
-    deletedLogFile,
-    logfilesCapacity: LOG_FILE_CAPACITY,
-  }
-}
+import { StringDecoder } from 'node:string_decoder'
+import { stripVTControlCharacters } from 'node:util'
+import type { LogEntry } from '@pkcprotocol/pkc-logger'
+import { daemonLogger } from './daemon-logger.js'
+import { createLogWriter } from './log-files.js'
 
 interface DebugModule {
-  inspectOpts: { colors?: boolean; hideDate?: boolean; depth?: number }
   log: (...args: unknown[]) => void
 }
 
-function resolvePkcLoggerDebug(): DebugModule | null {
-  try {
-    const pkcLoggerPkg = createRequire(import.meta.url).resolve('@pkcprotocol/pkc-logger/package.json')
-    const pkcLoggerRequire = createRequire(pkcLoggerPkg)
-    return pkcLoggerRequire('debug') as DebugModule
-  } catch {
-    return null
-  }
-}
+export async function pipeDebugLogsToLogFile(logPath: string) {
+  const writer = createLogWriter(logPath)
+  const originalOut = process.stdout.write
+  const originalErr = process.stderr.write
+  const stdoutWrite = originalOut.bind(process.stdout)
+  const stderrWrite = originalErr.bind(process.stderr)
+  let reported = false
 
-export async function pipeDebugLogsToLogFile(logPath: string): Promise<PipeResult> {
-  const { logFilePath } = await getNewLogfileByEvacuatingOldLogsIfNeeded(logPath)
-  const logFile = fs.createWriteStream(logFilePath, { flags: 'a' })
-  const stdoutWrite = process.stdout.write.bind(process.stdout)
-  const stderrWrite = process.stderr.write.bind(process.stderr)
-
-  const isLogFileOverLimit = (): boolean => logFile.bytesWritten > LOG_FILE_MAX_BYTES
-
-  const writeTimestampedLine = (text: string, stream: 'stdout' | 'stderr'): void => {
-    if (isLogFileOverLimit()) return
-    if (!text || text.trim().length === 0) return
-    const timestamp = `[${new Date().toISOString()}] [${stream}] `
-    const lines = text.split('\n')
-    const timestamped = lines.map((line, i) => (i === 0 ? timestamp + line : line)).join('\n')
-    logFile.write(timestamped)
-  }
-
-  const asString = (data: unknown): string =>
-    typeof data === 'string' ? data : Buffer.from(data as Uint8Array).toString()
-
-  // Hijack pkc-logger's underlying debug module so its output is written directly
-  // to the log file with a single [ISO] [stderr] timestamp, instead of going through
-  // stderr.write (which would double-timestamp or pick up debug's own date prefix).
-  const debugModules: DebugModule[] = []
-  const pkcLoggerDebug = resolvePkcLoggerDebug()
-  if (pkcLoggerDebug) debugModules.push(pkcLoggerDebug)
-
-  const originalDebugLogs = debugModules.map(m => m.log)
-  for (const mod of debugModules) {
-    mod.inspectOpts.colors = true
-    mod.inspectOpts.hideDate = true
-    mod.log = (...args: unknown[]) => {
-      const depth = mod.inspectOpts.depth ?? 10
-      writeTimestampedLine(
-        formatWithOptions({ depth, colors: true }, ...(args as [unknown, ...unknown[]])).trimStart() + EOL,
-        'stderr',
-      )
+  const write = (entry: Omit<LogEntry, 'seq'>): void => {
+    try {
+      writer.write(entry)
+      reported = false
+    } catch (error) {
+      // Do not feed write failures back into the captured streams.
+      if (!reported) stderrWrite('Cannot write daemon log: ' + String(error) + '\n')
+      reported = true
     }
   }
 
-  // Tee stdout: write to original terminal AND log file
-  process.stdout.write = ((...args: Parameters<typeof process.stdout.write>) => {
-    const res = stdoutWrite(...args)
-    writeTimestampedLine(asString(args[0]), 'stdout')
-    return res
-  }) as typeof process.stdout.write
+  const decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') }
+  const capture = (namespace: 'stdout' | 'stderr', chunk: string | Uint8Array): void => {
+    // A code point can span writes, independently on each stream.
+    const decoder = decoders[namespace]
+    const text = typeof chunk === 'string' ? decoder.end() + chunk : decoder.write(chunk)
+    const msg = stripVTControlCharacters(text).replace(/\r?\n$/, '')
+    if (msg.trim()) write({ time: Date.now(), level: namespace === 'stdout' ? 'log' : 'error', namespace, msg, tags: {} })
+  }
 
-  // Suppress stderr on terminal — everything goes to log file only.
-  // Real errors bypass this via uncaughtException/unhandledRejection handlers that
-  // write directly to the pre-hijack stderrWrite.
-  process.stderr.write = ((...args: Parameters<typeof process.stderr.write>) => {
-    writeTimestampedLine(asString(args[0]).trimStart(), 'stderr')
+  // pkc-logger calls debug immediately before notifying its root listeners.
+  // Hold just that write until delivery. Debug calls from unrelated libraries
+  // have no matching listener and still reach the stderr capture.
+  const debug = createRequire(createRequire(import.meta.url).resolve('@pkcprotocol/pkc-logger'))('debug') as DebugModule
+  const originalLog = debug.log
+  let deferred: (() => void) | undefined
+  function flushDebug(): void {
+    const flush = deferred
+    deferred = undefined
+    flush?.()
+  }
+  debug.log = function (...args: unknown[]) {
+    flushDebug()
+    deferred = () => originalLog.apply(this, args)
+    queueMicrotask(flushDebug)
+  }
+  const unsubscribe = daemonLogger.addListener(({ time, level, namespace, msg, tags }) => {
+    deferred = undefined
+    write({ time, level, namespace, msg, tags })
+  })
+
+  process.stdout.write = ((...args: Parameters<typeof process.stdout.write>) => {
+    flushDebug()
+    capture('stdout', args[0])
+    return stdoutWrite(...args)
+  }) as typeof process.stdout.write
+  process.stderr.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | (() => void), cb?: () => void) => {
+    flushDebug()
+    capture('stderr', chunk)
+    const callback = typeof encoding === 'function' ? encoding : cb
+    if (callback) process.nextTick(callback)
     return true
   }) as typeof process.stderr.write
 
-  const writeErrorToTerminal = (err: unknown): void => {
-    const msg = err instanceof Error ? err.stack ?? err.message : String(err)
-    stderrWrite(msg + EOL)
+  const reportFailure = (err: unknown): void => {
+    const message = err instanceof Error ? err.stack ?? err.message : String(err)
+    stderrWrite(message + '\n')
+    capture('stderr', message)
   }
+  process.on('uncaughtException', reportFailure)
+  process.on('unhandledRejection', reportFailure)
 
-  const uncaughtExceptionHandler = (err: Error): void => {
-    writeErrorToTerminal(err)
-    console.error(err)
-  }
-  const unhandledRejectionHandler = (err: unknown): void => {
-    writeErrorToTerminal(err)
-    console.error(err)
-  }
-  process.on('uncaughtException', uncaughtExceptionHandler)
-  process.on('unhandledRejection', unhandledRejectionHandler)
-
-  const exitHandler = (): void => logFile.close()
-  process.on('exit', exitHandler)
-
+  let restored = false
   const restore = (): void => {
-    process.stdout.write = stdoutWrite
-    process.stderr.write = stderrWrite
-    for (let i = 0; i < debugModules.length; i++) {
-      debugModules[i]!.log = originalDebugLogs[i]!
-    }
-    process.off('uncaughtException', uncaughtExceptionHandler)
-    process.off('unhandledRejection', unhandledRejectionHandler)
-    process.off('exit', exitHandler)
+    if (restored) return
+    restored = true
+    flushDebug()
+    capture('stdout', '')
+    capture('stderr', '')
+    unsubscribe()
+    debug.log = originalLog
+    process.stdout.write = originalOut
+    process.stderr.write = originalErr
+    process.off('uncaughtException', reportFailure)
+    process.off('unhandledRejection', reportFailure)
   }
-
-  return { logFilePath, logFile, stdoutWrite, stderrWrite, restore }
+  const close = (): void => {
+    restore()
+    process.off('exit', close)
+    writer.close()
+  }
+  process.on('exit', close)
+  return {
+    get logFilePath() { return writer.logFilePath },
+    close,
+    stdoutWrite,
+  }
 }

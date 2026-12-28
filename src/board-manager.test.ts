@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
 import { formatWithOptions } from 'node:util'
 import lockfile from '@pkcprotocol/proper-lock-file'
+import { daemonLogger } from './daemon-logger.js'
 import Logger, { type LogEntry } from '@pkcprotocol/pkc-logger'
 import { loadState, saveState } from './state.js'
 import { loadConfig } from './config-manager.js'
@@ -2840,7 +2841,7 @@ describe('board manager logic', () => {
     beforeEach(() => {
       Logger.enable('bitsocial:5chan-board-manager*')
       entries = []
-      stopListening = Logger.addListener((entry) => { entries.push(entry) })
+      stopListening = daemonLogger.addListener((entry) => { entries.push(entry) })
     })
 
     afterEach(() => {
