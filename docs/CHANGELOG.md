@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.10](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.9...v0.3.10) (2026-12-28)
+
+### Bug Fixes
+
+* describe RPC connection and runtime errors ([#42](https://github.com/bitsocialnet/5chan-board-manager/issues/42)) ([a73aa15](https://github.com/bitsocialnet/5chan-board-manager/commit/a73aa152814df643d492fb4e7898fc87888e62ae)), closes [#23](https://github.com/bitsocialnet/5chan-board-manager/issues/23) [#35](https://github.com/bitsocialnet/5chan-board-manager/issues/35)
+
 ## [0.3.9](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.8...v0.3.9) (2026-12-28)
 
 ## [0.3.8](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.7...v0.3.8) (2026-12-28)
