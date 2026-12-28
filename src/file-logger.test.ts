@@ -202,6 +202,24 @@ describe('pipeDebugLogsToLogFile (subprocess)', () => {
     expect(records[2]?.msg).toContain('after')
   })
 
+  it('retains the preceding external debug output when a daemon namespace is disabled', () => {
+    const dir = tmp()
+    const result = runChildScript(`
+      import { createRequire } from 'node:module'
+      import { daemonLogger } from './dist/daemon-logger.js'
+      import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
+      const debug = createRequire(createRequire(import.meta.url).resolve('@pkcprotocol/pkc-logger'))('debug')
+      const capture = await pipeDebugLogsToLogFile('__LOG_PATH__')
+      debug('fixture:external')('external diagnostic')
+      daemonLogger.child({ namespace: 'disabled:board' }).error('hidden')
+      capture.close()
+    `, dir, { DEBUG: 'fixture:external' })
+    expect(result.status).toBe(0)
+    const onlyEntry = JSON.parse(readFileSync(listLogFiles(dir)[0]!.filename, 'utf8')) as { namespace: string; msg: string }
+    expect(onlyEntry.namespace).toBe('stderr')
+    expect(onlyEntry.msg).toContain('external diagnostic')
+  })
+
   it('keeps split UTF-8 bytes independent for stdout and stderr', () => {
     const dir = tmp()
     const result = runChildScript(`

@@ -199,11 +199,14 @@ describe('logs command — one-shot', () => {
     expect(error!.message).toMatch(/No log files found/)
   })
 
-  it('errors on invalid --since value', async () => {
+  it.each(['--since', '--until'])('reports invalid %s values as CLI errors without printing logs', async (flag) => {
     const dir = tmpLogDir()
-    const { error } = await runLogs(['--logPath', dir, '--since', 'not-a-date'])
-    expect(error).toBeDefined()
-    expect(error!.message).toMatch(/Invalid timestamp/)
+    for (const value of ['not-a-date', '999999999999999d']) {
+      const { error, stdout } = await runLogs(['--logPath', dir, flag, value])
+      expect(stdout).toBe('')
+      expect(error).toHaveProperty('oclif.exit', 2)
+      expect(error!.message).toMatch(/Invalid timestamp/)
+    }
   })
 
   it('errors on invalid --tail value', async () => {

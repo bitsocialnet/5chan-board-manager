@@ -73,13 +73,9 @@ export function tailEntries(entries: LogEntry[], tailValue: string): LogEntry[] 
 
 export function parseTimestamp(value: string): Date {
   const relativeMatch = value.match(RELATIVE_RE)
-  if (relativeMatch) {
-    const amount = parseInt(relativeMatch[1]!, 10)
-    const unit = relativeMatch[2]!
-    const multiplier = RELATIVE_MULTIPLIERS[unit]!
-    return new Date(Date.now() - amount * multiplier)
-  }
-  const date = new Date(value)
+  const date = relativeMatch
+    ? new Date(Date.now() - Number(relativeMatch[1]) * RELATIVE_MULTIPLIERS[relativeMatch[2]!]!)
+    : new Date(value)
   if (isNaN(date.getTime())) {
     throw new Error(`Invalid timestamp: "${value}". Use ISO 8601 format (e.g. 2026-01-02T13:23:37Z) or relative time (e.g. 30s, 42m, 2h, 1d)`)
   }

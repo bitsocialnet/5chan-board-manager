@@ -59,12 +59,16 @@ export default class Logs extends Command {
     const { flags } = await this.parse(Logs)
     const dir = flags.logPath ?? LOG_PATH
     const options: LogOptions = {
-      since: flags.since ? parseTimestamp(flags.since).getTime() : undefined,
-      until: flags.until ? parseTimestamp(flags.until).getTime() : undefined,
       level: flags.level,
       json: flags.json,
       color: flags.color ?? Boolean(process.stdout.isTTY && !process.env.NO_COLOR),
       stream: flags.stdout ? 'stdout' : flags.stderr ? 'stderr' : undefined,
+    }
+    try {
+      if (flags.since !== undefined) options.since = parseTimestamp(flags.since).getTime()
+      if (flags.until !== undefined) options.until = parseTimestamp(flags.until).getTime()
+    } catch (error) {
+      this.error(error instanceof Error ? error.message : String(error))
     }
     const limit = flags.tail === 'all' ? undefined : Number(flags.tail)
     if (limit !== undefined && (!/^\d+$/.test(flags.tail) || !Number.isSafeInteger(limit))) {
