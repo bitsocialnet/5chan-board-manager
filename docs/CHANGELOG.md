@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.7](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.6...v0.3.7) (2026-12-28)
+
+### Bug Fixes
+
+* preserve board state and recover from failed starts ([#27](https://github.com/bitsocialnet/5chan-board-manager/issues/27)) ([b86dbf6](https://github.com/bitsocialnet/5chan-board-manager/commit/b86dbf634644577610b134493b46a435f9bc2f0b)), closes [#25](https://github.com/bitsocialnet/5chan-board-manager/issues/25)
+
 ## [0.3.6](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.5...v0.3.6) (2026-12-19)
 
 ## [0.3.5](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.4...v0.3.5) (2026-12-19)
