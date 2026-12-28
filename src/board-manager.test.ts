@@ -442,6 +442,31 @@ describe('board manager logic', () => {
       saveState(join(boardDir, 'state.json'), state)
     }
 
+    it('never gives an untracked archive a purge deadline after state loss', async () => {
+      const { mockSub, publishedModerations } = createQuietBoard()
+      const manager = await startBoardManager({
+        communityPublicKey: 'board.bso',
+        pkcRpcUrl: 'ws://localhost:9138',
+        boardDir,
+        archivePurgeSeconds: 60,
+        purgeSweepIntervalMs: 0,
+      })
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now')
+      try {
+        await vi.waitFor(() => expect(mockSub.posts.getPage).toHaveBeenCalledTimes(1))
+        clock.mockReturnValue(now + 120_000)
+        mockSub._triggerUpdate()
+        await vi.waitFor(() => expect(mockSub.posts.getPage).toHaveBeenCalledTimes(2))
+      } finally {
+        clock.mockRestore()
+        await manager.stop()
+      }
+
+      expect(publishedModerations).toHaveLength(0)
+      expect(loadState(join(boardDir, 'state.json')).archivedThreads).toEqual({})
+    })
+
     it('purges an expired archived thread with no further update events', async () => {
       const { publishedModerations } = createQuietBoard()
       // Not yet expired at startup, so the startup update cannot be what purges it.
