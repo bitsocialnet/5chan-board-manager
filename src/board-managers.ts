@@ -170,6 +170,12 @@ export async function startBoardManagers(
       newConfig = { ...newConfig, boards: [...newConfig.boards, ...keptRunning] }
     }
     const { added, removed, changed, globalChanged } = diffConfigsWithGlobal(currentConfig, newConfig, keptRunning, missedGlobalChange)
+    // A remove/add between watcher events can have identical config but a
+    // different state file. Drop the old signer and load the replacement.
+    for (const board of newConfig.boards) {
+      if (unreadable.has(board.publicKey) || changed.some((entry) => entry.publicKey === board.publicKey)) continue
+      if (boardManagers.get(board.publicKey)?.ownsState?.() === false) changed.push(board)
+    }
     // A board kept running through a change of the global settings still runs on the old ones
     if (globalChanged) for (const board of keptRunning) missedGlobalChange.add(board.publicKey)
     for (const publicKey of [...removed, ...changed.map((board) => board.publicKey)]) missedGlobalChange.delete(publicKey)

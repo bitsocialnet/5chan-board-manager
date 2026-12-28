@@ -231,6 +231,25 @@ describe('startBoardManagers', () => {
       await manager.stop()
     })
 
+    it('restarts an identically configured board whose state lock was removed and replaced', async () => {
+      const stop = makeStopFn()
+      const first = { stop, ownsState: () => false }
+      mockStartBoardManager.mockResolvedValueOnce(first).mockResolvedValueOnce({ stop: makeStopFn() })
+      const dir = tmpDir()
+      const board = { publicKey: '12D3KooWabso' }
+      writeBoardConfig(dir, board)
+      const manager = await startBoardManagers(dir, { boards: [board] })
+      try {
+        writeBoardConfig(dir, board)
+        await waitForReload(() => {
+          expect(stop).toHaveBeenCalledOnce()
+          expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
+        })
+      } finally {
+        await manager.stop()
+      }
+    })
+
     it('restarts board managers when board config changes', async () => {
       const stopA = makeStopFn()
       const stopNew = makeStopFn()

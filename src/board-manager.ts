@@ -200,7 +200,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     log(`creating new signer for ${communityAddress}`)
     const signer = await pkc.createSigner()
     state.signers[communityPublicKey] = { privateKey: signer.privateKey }
-    saveState(statePath, state)
+    saveState(statePath, state, fileLock)
     return signer
   }
 
@@ -214,6 +214,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
    * crash lost its state save), and retrying would only be rejected again on every pass.
    */
   async function publishModeration(mod: CommentModeration, action: string, undo: () => void): Promise<void> {
+    if (!fileLock.isCurrent()) throw new Error('Board state lock was removed')
     let published = false
     let rejection: string | undefined
     mod.once('challengeverification', (verification) => {
@@ -232,7 +233,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       // A timed-out client must never write over a replacement manager's state.
       if (stopped) return
       try {
-        saveState(statePath, state)
+        saveState(statePath, state, fileLock)
       } catch (err) {
         log.error(`failed to save state for ${communityAddress}: ${err}`)
       }
@@ -262,7 +263,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     })
     archived = { archivedTimestamp: Math.floor(Date.now() / 1000) }
     state.archivedThreads[commentCid] = archived
-    saveState(statePath, state)
+    saveState(statePath, state, fileLock)
   }
 
   async function purgeThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
@@ -282,7 +283,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       noArchivePurgedThreads.delete(commentCid)
     })
     delete state.archivedThreads[commentCid]
-    saveState(statePath, state)
+    saveState(statePath, state, fileLock)
   }
 
   async function purgeDeletedComment(commentCid: string, signer: Signer, reason: string, parentCid?: string): Promise<void> {
@@ -302,7 +303,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     if (state.archivedThreads[commentCid]) {
       delete state.archivedThreads[commentCid]
     }
-    saveState(statePath, state)
+    saveState(statePath, state, fileLock)
   }
 
   /**
@@ -430,7 +431,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     }
     state.holdArchivingUntilUpdatedAt = archivingHoldAfterSortEdit(updatedAtBeforeEdit)
     try {
-      saveState(statePath, state)
+      saveState(statePath, state, fileLock)
     } catch (err) {
       // The hold still applies to this manager; only a restart before the board republishes loses it
       log.error(`failed to save state for ${communityAddress}: ${err}`)
@@ -496,7 +497,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
 
     if (state.holdArchivingUntilUpdatedAt !== undefined && (community.updatedAt ?? 0) > state.holdArchivingUntilUpdatedAt) {
       delete state.holdArchivingUntilUpdatedAt
-      saveState(statePath, state)
+      saveState(statePath, state, fileLock)
     }
     const awaitingBumpLimitPages = state.holdArchivingUntilUpdatedAt !== undefined
     if (awaitingBumpLimitPages) {
@@ -750,6 +751,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
 
   return {
+    ownsState: fileLock.isCurrent,
     get name() {
       return communityName
     },
@@ -794,7 +796,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       }
       let finalSaveError: unknown
       try {
-        saveState(statePath, state)
+        saveState(statePath, state, fileLock)
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
           log(`board directory for ${communityAddress} is gone, not saving its state`)

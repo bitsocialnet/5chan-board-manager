@@ -70,6 +70,8 @@ export interface BoardManagerOptions {
 export interface BoardManagerResult {
   /** The community's name as the RPC node last reported it. Undefined for a community without one. */
   readonly name?: string
+  /** False if the board directory was removed or its state lock replaced. */
+  ownsState?: () => boolean
   stop: () => Promise<void>
 }
 
@@ -83,6 +85,7 @@ export interface ArchivedThread {
 
 export interface FileLock {
   lockPath: string
+  isCurrent: () => boolean
   release: () => Promise<void>
 }
 

@@ -1643,6 +1643,24 @@ describe('board manager logic', () => {
   // manager; the next config reload stops it. A state write after the removal must not bring
   // the directory back: without its config.json, every later loadConfig() throws on it.
   describe('board directory removed while running', () => {
+    it.each([false, true])('preserves the re-added board during teardown (replacement lock: %s)', async (relocked) => {
+      const { instance } = createMockPKC()
+      const mockSub = createMockCommunity({ pageCids: {}, pages: {} })
+      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+      const statePath = join(boardDir, 'state.json')
+      const nextState: BoardManagerState = { signers: {}, archivedThreads: {}, holdArchivingUntilUpdatedAt: 12345 }
+      const manager = await startBoardManager({ communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir })
+      mockSub.stop.mockImplementationOnce(async () => {
+        rmSync(boardDir, { recursive: true })
+        mkdirSync(boardDir)
+        saveState(statePath, nextState)
+        if (relocked) mkdirSync(statePath + '.lock')
+      })
+      await manager.stop()
+      expect(loadState(statePath)).toEqual(nextState)
+      expect(existsSync(statePath + '.lock')).toBe(relocked)
+    })
+
     it('does not recreate the board directory when stopped after it was removed', async () => {
       const { instance } = createMockPKC()
       const mockSub = createMockCommunity({ pageCids: {}, pages: {} })
