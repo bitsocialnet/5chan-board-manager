@@ -1,5 +1,7 @@
 # Changelog
 
+## [0.3.9](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.8...v0.3.9) (2026-12-28)
+
 ## [0.3.8](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.7...v0.3.8) (2026-12-28)
 
 ### Bug Fixes
