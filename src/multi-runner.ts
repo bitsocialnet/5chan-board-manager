@@ -1,3 +1,4 @@
+import { asRpcError } from './rpc-error.js'
 import Logger from '@pkcprotocol/pkc-logger'
 import { startBoardManager } from './board-manager.js'
 import { resolveBoardManagerOptions } from './multi-config.js'
@@ -32,7 +33,7 @@ export async function startMultiBoardManager(config: MultiBoardConfig, configDir
       const result = await startBoardManager(options)
       boardManagers.set(board.publicKey, result)
     } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err))
+      const error = asRpcError(err)
       boardLog(board.publicKey).error(`failed to start board manager for ${board.publicKey}: ${error.message}`)
       errors.set(board.publicKey, error)
     }
@@ -55,7 +56,7 @@ export async function startMultiBoardManager(config: MultiBoardConfig, configDir
           try {
             await manager.stop()
           } catch (err) {
-            boardLog(publicKey).error(`error stopping board manager for ${publicKey}: ${err}`)
+            boardLog(publicKey).error(`error stopping board manager for ${publicKey}: ${asRpcError(err).message}`)
             throw err
           }
         }),

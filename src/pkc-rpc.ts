@@ -1,3 +1,4 @@
+import { asRpcError } from './rpc-error.js'
 import PKC from '@pkcprotocol/pkc-js'
 import { createRequire } from 'node:module'
 import type { PKCInstance } from './types.js'
@@ -46,7 +47,7 @@ export async function connectToPkcRpc(rpcUrl: string, userAgent?: string): Promi
       pkcRpcClientsOptions: [rpcUrl],
       userAgent: userAgent ?? `5chan-board-manager:${version}`,
     })
-    instance.on('error', (err: Error) => console.error('PKC RPC error:', err.message))
+    instance.on('error', (err: unknown) => console.error('PKC RPC error:', asRpcError(err).message))
     if (finished) {
       destroy(instance)
       throw new Error('RPC startup already timed out')
@@ -54,7 +55,7 @@ export async function connectToPkcRpc(rpcUrl: string, userAgent?: string): Promi
     pkc = instance
     await new Promise<void>((resolve, reject) => {
       const ready = (): void => resolve()
-      const failed = (error: Error): void => reject(error)
+      const failed = (error: unknown): void => reject(asRpcError(error))
       const unwatch = watchRpcDisconnect(instance, () => reject(new Error('RPC disconnected during startup')))
       cleanup = () => {
         instance.removeListener('communitieschange', ready)
@@ -76,7 +77,7 @@ export async function connectToPkcRpc(rpcUrl: string, userAgent?: string): Promi
     ])
   } catch (error) {
     if (pkc) destroy(pkc)
-    throw error
+    throw asRpcError(error)
   } finally {
     finished = true
     clearTimeout(timer)

@@ -74,6 +74,14 @@ describe('startMultiBoardManager', () => {
     expect(result.errors.get('12D3KooWabso')?.message).toBe('connection refused')
   })
 
+  it('describes a structured RPC rejection without dumping unrelated fields', async () => {
+    const cause = { code: 'ECONNREFUSED', address: '127.0.0.1', port: 9138, token: 'secret' }
+    mockStartBoardManager.mockRejectedValueOnce(cause).mockResolvedValueOnce({ stop: makeStopFn() })
+    const result = await startMultiBoardManager(makeConfig(), '/test/config')
+    expect(result.errors.get('12D3KooWabso')).toMatchObject({ message: 'ECONNREFUSED 127.0.0.1:9138', cause })
+    await result.stop()
+  })
+
   it('throws AggregateError when ALL boards fail', async () => {
     mockStartBoardManager.mockRejectedValue(new Error('fail'))
 
