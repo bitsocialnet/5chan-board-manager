@@ -5,10 +5,18 @@ import { closeSync, openSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadState, saveState, acquireLock } from './state.js'
 import { DEFAULT_BUMP_LIMIT } from './defaults.js'
-import { ACTIVE_PAGE_SORT_NAME, runsActivePageSort, withActivePageSortBumpLimit } from './page-sorts.js'
-import type { BoardManagerOptions, BoardManagerResult, BoardManagerState, Comment, DeprecatedModerationReason, FileLock, ModerationReasons, Community, Signer, ThreadComment, Page, PKCInstance } from './types.js'
+import { ACTIVE_PAGE_SORT_NAME, archivingHoldAfterSortEdit, runsActivePageSort, withActivePageSortBumpLimit } from './page-sorts.js'
+import type { ArchivedThread, BoardManagerOptions, BoardManagerResult, BoardManagerState, Comment, CommentModeration, DeprecatedModerationReason, FileLock, ModerationReasons, Community, Signer, ThreadComment, Page, PKCInstance } from './types.js'
 
 const moduleLog = Logger({ namespace: 'bitsocial:5chan-board-manager:archiver' })
+
+/**
+ * The challengeverification reason pkc-js gives for a moderation of a comment the board has no
+ * record of (ERR_PUBLICATION_PARENT_DOES_NOT_EXIST_IN_COMMUNITY in its errors.js, which it does not
+ * export). Its validation checks that a moderation's comment exists before it runs the moderation
+ * checks, so this is the reason, not ERR_COMMENT_MODERATION_NO_COMMENT_TO_EDIT.
+ */
+const NO_COMMENT_TO_MODERATE = 'The parent of this publication does not exist within the community\'s records'
 
 /** Read from old configs but ignored: the bump limit is applied by the page sort now. */
 const DEPRECATED_MODERATION_REASONS: readonly DeprecatedModerationReason[] = ['archiveBumpLimit', 'lockBumpLimit']
@@ -126,17 +134,18 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   // Purges published on a board without an archive leave no state entry, so this keeps
   // the next update from republishing them before the board's pages reflect the change.
   const noArchivePurgedThreads = new Set<string>()
+  // A purge can take an archive out of state while its verdict is still
+  // pending. A rejected purge must never revive a rejected archive.
+  const rejectedArchives = new WeakSet<ArchivedThread>()
   // The bump limit lives in the board's page sort; checked against it once per start.
   let bumpLimitSyncPending = true
-  // Set after this manager changed the sort's limit: capacity archiving waits for a record whose
-  // `updatedAt` is past this. Until the board publishes a record generated after the edit, its
-  // pages are still ordered by the old limit, so archiving by them would take the wrong threads.
-  // `pageSorts` is no signal (pkc-js updates it on edit, before the pages are regenerated), and
-  // `updatedAt` is not wall-clock time (it stays strictly increasing, so rapid publishes run it
-  // ahead of the clock). Publish cycles do not overlap, so a record stamped past both the record
-  // current at the edit and the edit's own second, plus one for a cycle already in flight, was
-  // generated after the edit.
-  let holdArchivingUntilUpdatedAt: number | undefined
+  // `state.holdArchivingUntilUpdatedAt` is set after a manager changed the sort's limit, or by
+  // `board add --apply-defaults` when it changed the board's post sorts: capacity archiving waits
+  // for a record whose `updatedAt` is past it (see archivingHoldAfterSortEdit). Until the board
+  // publishes a record generated after the edit, its pages are still ordered by the old limit, so
+  // archiving by them would take the wrong threads. `pageSorts` is no signal (pkc-js updates it on
+  // edit, before the pages are regenerated). The hold is kept in state.json: a manager started
+  // before then finds the limit already set and would not hold by itself.
 
   log(`starting board manager for ${communityAddress} (capacity=${maxThreads}, bumpLimit=${bumpLimit}, purgeAfter=${archivePurgeSeconds}s)`)
 
@@ -194,8 +203,53 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     log(`creating new signer for ${communityAddress}`)
     const signer = await pkc.createSigner()
     state.signers[communityPublicKey] = { privateKey: signer.privateKey }
-    saveState(statePath, state)
+    saveState(statePath, state, fileLock)
     return signer
+  }
+
+  /**
+   * Publish a moderation. Over RPC, publish() resolves once the RPC server takes the request, and
+   * the board's verdict comes later as a challengeverification. A rejection that arrives before
+   * publish() returns makes this throw, so the caller records nothing; one that arrives after runs
+   * `undo` to take back what the caller recorded, so the work is tried again like a failed publish.
+   * A purge rejected because the board has no record of the comment counts as done: a purge
+   * deletes the record, so the comment was already purged (by hand, or by this manager before a
+   * crash lost its state save), and retrying would only be rejected again on every pass.
+   */
+  async function publishModeration(mod: CommentModeration, action: string, apply: () => void, undo: () => void): Promise<void> {
+    if (!fileLock.isCurrent()) throw new Error('Board state lock was removed')
+    let published = false
+    let rejection: string | undefined
+    mod.once('challengeverification', (verification) => {
+      if (verification.challengeSuccess) return
+      if (mod.commentModeration.purged === true && verification.reason === NO_COMMENT_TO_MODERATE) {
+        log(`${communityAddress} has no comment ${mod.commentCid} to purge: it was already purged`)
+        return
+      }
+      rejection = [verification.reason, ...Object.values(verification.challengeErrors ?? {})]
+        .filter((text) => text !== undefined && text !== '')
+        .join('; ') || 'no reason given'
+      if (!published) return
+      log.error(`${communityAddress} rejected ${action}: ${rejection}`)
+      undo()
+      // Shutdown drains the RPC client before its final save under the state lock.
+      // A timed-out client must never write over a replacement manager's state.
+      if (stopped) return
+      try {
+        saveState(statePath, state, fileLock)
+      } catch (err) {
+        log.error(`failed to save state for ${communityAddress}: ${err}`)
+      }
+    })
+    await mod.publish()
+    if (rejection !== undefined) {
+      throw new Error(`${communityAddress} rejected ${action}: ${rejection}`)
+    }
+    // Record the change in this same turn. A rejection delivered by the
+    // next microtask must see the entry it has to undo.
+    published = true
+    apply()
+    saveState(statePath, state, fileLock)
   }
 
   async function archiveThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
@@ -206,12 +260,21 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       communityPublicKey,
       signer,
     })
-    await mod.publish()
-    state.archivedThreads[commentCid] = { archivedTimestamp: Math.floor(Date.now() / 1000) }
-    saveState(statePath, state)
+    let archived: ArchivedThread | undefined
+    await publishModeration(mod, `archiving thread ${commentCid}`, () => {
+      archived = { archivedTimestamp: Math.floor(Date.now() / 1000) }
+      state.archivedThreads[commentCid] = archived
+    }, () => {
+      if (archived) rejectedArchives.add(archived)
+      // Untracked, the thread is archived again on the next update instead of being purged later
+      // as if it had spent the retention period in the archive
+      if (archived !== undefined && state.archivedThreads[commentCid] === archived) {
+        delete state.archivedThreads[commentCid]
+      }
+    })
   }
 
-  async function purgeThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
+  async function purgeThread(commentCid: string, signer: Signer, reason: string, withoutArchive = false): Promise<void> {
     commentLog(commentCid)(`purging thread ${commentCid}`)
     const mod = await pkc.createCommentModeration({
       commentCid,
@@ -219,9 +282,17 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       communityPublicKey,
       signer,
     })
-    await mod.publish()
-    delete state.archivedThreads[commentCid]
-    saveState(statePath, state)
+    const archived = state.archivedThreads[commentCid]
+    await publishModeration(mod, `purging thread ${commentCid}`, () => {
+      delete state.archivedThreads[commentCid]
+      if (withoutArchive) noArchivePurgedThreads.add(commentCid)
+    }, () => {
+      // Tracked again, the purge is retried instead of the thread staying in the archive for good
+      if (archived !== undefined && !rejectedArchives.has(archived) && state.archivedThreads[commentCid] === undefined) {
+        state.archivedThreads[commentCid] = archived
+      }
+      noArchivePurgedThreads.delete(commentCid)
+    })
   }
 
   async function purgeDeletedComment(commentCid: string, signer: Signer, reason: string, parentCid?: string): Promise<void> {
@@ -232,11 +303,14 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       communityPublicKey,
       signer,
     })
-    await mod.publish()
-    if (state.archivedThreads[commentCid]) {
+    const archived = state.archivedThreads[commentCid]
+    await publishModeration(mod, `purging author-deleted comment ${commentCid}`, () => {
       delete state.archivedThreads[commentCid]
-    }
-    saveState(statePath, state)
+    }, () => {
+      if (archived !== undefined && !rejectedArchives.has(archived) && state.archivedThreads[commentCid] === undefined) {
+        state.archivedThreads[commentCid] = archived
+      }
+    })
   }
 
   /**
@@ -358,9 +432,16 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     const updatedAtBeforeEdit = community.updatedAt ?? 0
     try {
       await community.edit({ settings: updatedSettings })
-      holdArchivingUntilUpdatedAt = Math.max(updatedAtBeforeEdit, Math.floor(Date.now() / 1000)) + 1
     } catch (err) {
       log.error(`failed to set bump limit on ${communityAddress} (configured ${bumpLimit}, ${ACTIVE_PAGE_SORT_NAME} has ${current ?? 'none'}): ${err}`)
+      return
+    }
+    state.holdArchivingUntilUpdatedAt = archivingHoldAfterSortEdit(updatedAtBeforeEdit)
+    try {
+      saveState(statePath, state, fileLock)
+    } catch (err) {
+      // The hold still applies to this manager; only a restart before the board republishes loses it
+      log.error(`failed to save state for ${communityAddress}: ${err}`)
     }
   }
 
@@ -421,10 +502,11 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     // Filter out pinned threads
     const nonPinned = threads.filter((t: ThreadComment) => !t.pinned)
 
-    if (holdArchivingUntilUpdatedAt !== undefined && (community.updatedAt ?? 0) > holdArchivingUntilUpdatedAt) {
-      holdArchivingUntilUpdatedAt = undefined
+    if (state.holdArchivingUntilUpdatedAt !== undefined && (community.updatedAt ?? 0) > state.holdArchivingUntilUpdatedAt) {
+      delete state.holdArchivingUntilUpdatedAt
+      saveState(statePath, state, fileLock)
     }
-    const awaitingBumpLimitPages = holdArchivingUntilUpdatedAt !== undefined
+    const awaitingBumpLimitPages = state.holdArchivingUntilUpdatedAt !== undefined
     if (awaitingBumpLimitPages) {
       log(`waiting for ${communityAddress} to publish pages sorted with bumpLimit ${bumpLimit} before archiving by capacity`)
     }
@@ -436,8 +518,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
         // for such a board, so an archived thread would otherwise linger out of reach
         if (noArchivePurgedThreads.has(thread.cid)) continue
         try {
-          await purgeThread(thread.cid, signer, moderationReasons.purgeCapacity)
-          noArchivePurgedThreads.add(thread.cid)
+          await purgeThread(thread.cid, signer, moderationReasons.purgeCapacity, true)
         } catch (err) {
           commentLog(thread.cid).error(`failed to purge thread ${thread.cid}: ${err}`)
         }
@@ -676,6 +757,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   }
 
   return {
+    ownsState: fileLock.isCurrent,
     get name() {
       return communityName
     },
@@ -692,15 +774,19 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
       // can queue new work at this point: the timer is cleared, the listener is
       // removed, and both paths bail on `stopped`.
       await workLock
-      saveState(statePath, state)
-      await fileLock.release()
+      // Moderation rejections can arrive while unsubscribing. Keep the lock until the
+      // RPC client is drained (or its deadline expires), then persist the final verdicts.
+      let teardownError: unknown
       let teardownTimer: NodeJS.Timeout | undefined
       try {
         await Promise.race([
           (async () => {
-            await community.stop?.()
-            unwatchRpc()
-            await pkc.destroy()
+            try {
+              await community.stop?.()
+            } finally {
+              unwatchRpc()
+              await pkc.destroy()
+            }
           })(),
           new Promise<never>((_, reject) => {
             // stop() also runs during config reload, outside the CLI's
@@ -709,12 +795,29 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
           }),
         ])
       } catch (error) {
-        options.onRpcDisconnect?.()
-        throw error
+        teardownError = error
       } finally {
         clearTimeout(teardownTimer)
         unwatchRpc()
       }
+      let finalSaveError: unknown
+      try {
+        saveState(statePath, state, fileLock)
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+          log(`board directory for ${communityAddress} is gone, not saving its state`)
+        } else {
+          finalSaveError = err
+        }
+      } finally {
+        await fileLock.release()
+      }
+      if (teardownError !== undefined) {
+        options.onRpcDisconnect?.()
+        if (finalSaveError !== undefined) log.error(`failed to save state for ${communityAddress}: ${finalSaveError}`)
+        throw teardownError
+      }
+      if (finalSaveError !== undefined) throw finalSaveError
       log(`board manager stopped for ${communityAddress}`)
     },
   }

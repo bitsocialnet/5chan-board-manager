@@ -102,6 +102,36 @@ export async function publishReply(
   return cid
 }
 
+/** Purge a comment as a moderator, the way a moderator does by hand, and wait for the board to accept it */
+export async function purgeAsModerator(
+  pkc: PKCInstance,
+  communityAddress: string,
+  commentCid: string,
+  signer: Awaited<ReturnType<PKCInstance['createSigner']>>,
+): Promise<void> {
+  const mod = await pkc.createCommentModeration({
+    commentCid,
+    commentModeration: { purged: true },
+    communityPublicKey: communityAddress,
+    signer,
+  })
+
+  await new Promise<void>((resolve, reject) => {
+    const finish = (error?: unknown) => {
+      clearTimeout(timeout)
+      mod.removeListener('challengeverification', verdict)
+      if (error === undefined) resolve()
+      else reject(error)
+    }
+    const verdict = (msg: { challengeSuccess: boolean; reason?: string }) => {
+      finish(msg.challengeSuccess ? undefined : new Error(`Purge of ${commentCid} rejected: ${msg.reason}`))
+    }
+    const timeout = setTimeout(() => finish(new Error(`purgeAsModerator timed out for ${commentCid}`)), 120_000)
+    mod.once('challengeverification', verdict)
+    void mod.publish().catch((error: unknown) => finish(error ?? new Error('RPC publish failed')))
+  })
+}
+
 /** Collect all threads from a community's pages (active sort preferred, fallback to any preloaded) */
 async function getAllThreads(sub: Community): Promise<ThreadComment[]> {
   const threads: ThreadComment[] = []

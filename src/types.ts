@@ -12,6 +12,9 @@ export type Signer = Awaited<ReturnType<PKCInstance['createSigner']>>
 /** Comment returned by `pkc.getComment()` */
 export type Comment = Awaited<ReturnType<PKCInstance['getComment']>>
 
+/** Moderation returned by `pkc.createCommentModeration()` */
+export type CommentModeration = Awaited<ReturnType<PKCInstance['createCommentModeration']>>
+
 /** A single page returned by `community.posts.getPage()` */
 export type Page = Awaited<ReturnType<Community['posts']['getPage']>>
 
@@ -67,6 +70,8 @@ export interface BoardManagerOptions {
 export interface BoardManagerResult {
   /** The community's name as the RPC node last reported it. Undefined for a community without one. */
   readonly name?: string
+  /** False if the board directory was removed or its state lock replaced. */
+  ownsState?: () => boolean
   stop: () => Promise<void>
 }
 
@@ -80,6 +85,7 @@ export interface ArchivedThread {
 
 export interface FileLock {
   lockPath: string
+  isCurrent: () => boolean
   release: () => Promise<void>
 }
 
@@ -87,6 +93,11 @@ export interface BoardManagerState {
   /** Keyed by the community's public key. */
   signers: Record<string, SignerState>
   archivedThreads: Record<string, ArchivedThread>
+  /**
+   * Set after the board manager changed the board's bump limit: capacity archiving waits for a
+   * record whose `updatedAt` is past it. Persisted so a restart during the wait keeps waiting.
+   */
+  holdArchivingUntilUpdatedAt?: number
 }
 
 /** Per-board config entry in the multi-board config file */

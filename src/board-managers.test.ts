@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { FSWatcher } from 'chokidar'
 import Logger, { type LogEntry } from '@pkcprotocol/pkc-logger'
 import { startBoardManagers } from './board-managers.js'
 import { loadConfig, saveBoardConfig, saveGlobalConfig } from './config-manager.js'
@@ -228,6 +229,25 @@ describe('startBoardManagers', () => {
       })
 
       await manager.stop()
+    })
+
+    it('restarts an identically configured board whose state lock was removed and replaced', async () => {
+      const stop = makeStopFn()
+      const first = { stop, ownsState: () => false }
+      mockStartBoardManager.mockResolvedValueOnce(first).mockResolvedValueOnce({ stop: makeStopFn() })
+      const dir = tmpDir()
+      const board = { publicKey: '12D3KooWabso' }
+      writeBoardConfig(dir, board)
+      const manager = await startBoardManagers(dir, { boards: [board] })
+      try {
+        writeBoardConfig(dir, board)
+        await waitForReload(() => {
+          expect(stop).toHaveBeenCalledOnce()
+          expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
+        })
+      } finally {
+        await manager.stop()
+      }
     })
 
     it('restarts board managers when board config changes', async () => {
@@ -762,6 +782,157 @@ describe('startBoardManagers', () => {
         expect(stopA).toHaveBeenCalledOnce()
       })
       expect(manager.boardManagers.size).toBe(0)
+
+      await manager.stop()
+    })
+  })
+
+  // A board can fail to start for a reason fixed outside its config, e.g. a remote board whose
+  // owner has not yet made the manager's signer a moderator. Nothing in the config changes when
+  // the owner does, so the reconcile loop has to retry the board by itself.
+  describe('retrying boards that failed to start', () => {
+    const realNow = Date.now.bind(Date)
+    let clockOffsetMs = 0
+    let dateNowSpy: ReturnType<typeof vi.spyOn> | undefined
+
+    beforeEach(() => {
+      clockOffsetMs = 0
+      dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + clockOffsetMs)
+    })
+
+    afterEach(() => {
+      dateNowSpy?.mockRestore()
+    })
+
+    // Long enough for at least one 2s reconcile pass
+    const reconcilePass = () => new Promise((resolve) => setTimeout(resolve, 2_500))
+
+    async function startWithFailedBoard() {
+      mockStartBoardManager
+        .mockRejectedValueOnce(new Error('Community is not hosted on this node'))
+        .mockResolvedValueOnce({ stop: makeStopFn() })
+
+      const dir = tmpDir()
+      writeBoardConfig(dir, { publicKey: '12D3KooWabso' })
+      writeBoardConfig(dir, { publicKey: '12D3KooWbbso' })
+      const manager = await startBoardManagers(dir, { boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }] })
+      expect(manager.errors.has('12D3KooWabso')).toBe(true)
+      expect(manager.boardManagers.has('12D3KooWbbso')).toBe(true)
+      return { manager, dir }
+    }
+
+    it('starts a board that failed to start once it can, without a config change', async () => {
+      const { manager } = await startWithFailedBoard()
+      const stopA = makeStopFn()
+      mockStartBoardManager.mockResolvedValueOnce({ stop: stopA })
+
+      clockOffsetMs = 31_000
+      await waitForReload(() => {
+        expect(manager.boardManagers.has('12D3KooWabso')).toBe(true)
+      })
+      expect(manager.errors.has('12D3KooWabso')).toBe(false)
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(3)
+      expect(mockStartBoardManager.mock.calls[2][0].communityPublicKey).toBe('12D3KooWabso')
+
+      await manager.stop()
+      expect(stopA).toHaveBeenCalledOnce()
+    })
+
+    it('waits before retrying, and backs off while the board keeps failing', async () => {
+      const { manager } = await startWithFailedBoard()
+      mockStartBoardManager.mockRejectedValueOnce(new Error('still not hosted'))
+
+      // First retry 30s after the failure
+      await reconcilePass()
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
+      clockOffsetMs = 31_000
+      await waitForReload(() => {
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(3)
+        expect(manager.errors.get('12D3KooWabso')?.message).toBe('still not hosted')
+      })
+
+      // The next one 60s after that
+      clockOffsetMs = 31_000 + 45_000
+      await reconcilePass()
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(3)
+      mockStartBoardManager.mockResolvedValueOnce({ stop: makeStopFn() })
+      clockOffsetMs = 31_000 + 61_000
+      await waitForReload(() => {
+        expect(manager.boardManagers.has('12D3KooWabso')).toBe(true)
+      })
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(4)
+
+      await manager.stop()
+    })
+
+    it('stops a retry that finishes after both watchers have closed', async () => {
+      const { manager } = await startWithFailedBoard()
+      const stopA = makeStopFn()
+      const stopB = manager.boardManagers.get('12D3KooWbbso')!.stop
+      let finishStart!: (child: BoardManagerResult) => void
+      const pending = new Promise<BoardManagerResult>((resolve) => { finishStart = resolve })
+      mockStartBoardManager.mockReturnValueOnce(pending)
+      clockOffsetMs = 31_000
+      await waitForReload(() => expect(mockStartBoardManager).toHaveBeenCalledTimes(3))
+
+      const close = vi.spyOn(FSWatcher.prototype, 'close')
+      try {
+        const stopping = manager.stop()
+        // Let stop() finish its actual watcher-close barrier before the retry settles.
+        expect(close).toHaveBeenCalledTimes(2)
+        await Promise.all(close.mock.results.map((result) => result.value))
+        const healthyStopCalls = vi.mocked(stopB).mock.calls.length
+        finishStart({ stop: stopA })
+        await stopping
+        expect(healthyStopCalls).toBe(1)
+        expect(stopA).toHaveBeenCalledOnce()
+        expect(stopB).toHaveBeenCalledOnce()
+      } finally {
+        close.mockRestore()
+      }
+    })
+
+    it('skips a retry removed while a different board was still starting', async () => {
+      const dir = tmpDir()
+      const boards = ['12D3KooWabso', '12D3KooWbbso', '12D3KooWcbso'].map((publicKey) => ({ publicKey }))
+      for (const board of boards) writeBoardConfig(dir, board)
+      let finishStart!: (child: BoardManagerResult) => void
+      const pending = new Promise<BoardManagerResult>((resolve) => { finishStart = resolve })
+      mockStartBoardManager
+        .mockRejectedValueOnce(new Error('offline A'))
+        .mockRejectedValueOnce(new Error('offline B'))
+        .mockResolvedValueOnce({ stop: makeStopFn() })
+        .mockReturnValueOnce(pending)
+        .mockResolvedValueOnce({ stop: makeStopFn() })
+      const manager = await startBoardManagers(dir, { boards })
+      try {
+        clockOffsetMs = 31_000
+        await waitForReload(() => expect(mockStartBoardManager).toHaveBeenCalledTimes(4))
+        const first = mockStartBoardManager.mock.calls[3]![0].communityPublicKey
+        const removed = first === boards[0]!.publicKey ? boards[1]!.publicKey : boards[0]!.publicKey
+        rmSync(join(dir, 'boards', removed), { recursive: true })
+        finishStart({ stop: makeStopFn() })
+        await waitForReload(() => {
+          expect(manager.boardManagers.has(first)).toBe(true)
+          expect(manager.errors.has(removed)).toBe(false)
+        })
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(4)
+      } finally {
+        finishStart({ stop: makeStopFn() })
+        await manager.stop()
+      }
+    })
+
+    it('does not retry a failed board once it is removed from the config', async () => {
+      const { manager, dir } = await startWithFailedBoard()
+
+      rmSync(join(dir, 'boards', '12D3KooWabso'), { recursive: true })
+      await waitForReload(() => {
+        expect(manager.errors.has('12D3KooWabso')).toBe(false)
+      })
+      clockOffsetMs = 31_000
+      await reconcilePass()
+      expect(mockStartBoardManager).toHaveBeenCalledTimes(2)
 
       await manager.stop()
     })
