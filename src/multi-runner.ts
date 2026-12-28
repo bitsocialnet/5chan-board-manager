@@ -1,10 +1,10 @@
 import { asRpcError } from './rpc-error.js'
-import Logger from '@pkcprotocol/pkc-logger'
+import { daemonLogger } from './daemon-logger.js'
 import { startBoardManager } from './board-manager.js'
 import { resolveBoardManagerOptions } from './multi-config.js'
 import type { BoardManagerResult, MultiBoardConfig, MultiBoardResult } from './types.js'
 
-const log = Logger({ namespace: 'bitsocial:5chan-board-manager:multi' })
+const log = daemonLogger.child({ namespace: 'bitsocial:5chan-board-manager:multi' })
 
 /**
  * Start board managers for all boards in the config.

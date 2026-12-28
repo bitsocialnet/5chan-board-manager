@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { expect, it, vi } from 'vitest'
+import { formatLogLines } from '../src/daemon-log-format.js'
 import { saveBoardConfig, saveGlobalConfig } from '../src/config-manager.js'
 import {
   RPC_URL,
@@ -45,13 +46,10 @@ function logLines(logDir: string): string[] {
   return readdirSync(logDir)
     .filter((name) => name.startsWith('5chan_daemon_'))
     .sort()
-    .flatMap((name) => readFileSync(join(logDir, name), 'utf-8').split('\n'))
-    // eslint-disable-next-line no-control-regex
-    .map((line) => line.replace(/\u001b\[[0-9;]*m/g, ''))
+    .flatMap((name) => [...formatLogLines(readFileSync(join(logDir, name), 'utf-8'), false, {})])
 }
 
-// The tags have to survive the daemon's own log writer, which replaces the logger's output
-// function, so this reads them back from the file `5chan logs` reads.
+// Tags must survive the structured writer and the same renderer used by 5chan logs.
 it.skipIf(!process.env.E2E_NAME_REGISTRY)('writes the board tags into the daemon log file', async () => {
   const pkc = await createPkcRpc()
   const { sub } = await createTestCommunity(pkc)

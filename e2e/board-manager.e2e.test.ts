@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { EventEmitter } from 'node:events'
 import Logger from '@pkcprotocol/pkc-logger'
+import { daemonLogger } from '../src/daemon-logger.js'
 import { startBoardManager } from '../src/board-manager.js'
 import { saveState } from '../src/state.js'
 import type { PKCInstance, BoardManagerResult, Community } from '../src/types.js'
@@ -417,7 +418,7 @@ describe('board manager E2E', () => {
       const debug = process.env.DEBUG
       const verdicts: string[] = []
       Logger.enable('bitsocial:5chan-board-manager:archiver')
-      const detach = Logger.addListener((entry) => {
+      const detach = daemonLogger.addListener((entry) => {
         if (entry.msg.includes('already purged')) verdicts.push(entry.msg)
       })
       try {

@@ -225,6 +225,7 @@ describe('parseTimestamp', () => {
 
   it('throws on invalid input', () => {
     expect(() => parseTimestamp('not-a-date')).toThrow(/Invalid timestamp/)
+    expect(() => parseTimestamp('999999999999999d')).toThrow(/Invalid timestamp/)
   })
 })
 

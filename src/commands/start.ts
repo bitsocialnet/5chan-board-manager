@@ -7,6 +7,7 @@ import { pipeDebugLogsToLogFile } from '../file-logger.js'
 import { migrateBoardLayoutIfNeeded } from '../layout-migration.js'
 import { resolveRpcUrlForConfigDir } from '../multi-config.js'
 import { LOG_PATH } from '../defaults.js'
+import { formatLogLines } from '../daemon-log-format.js'
 
 export default class Start extends Command {
   static override description = `Start board managers for all configured boards
@@ -46,31 +47,13 @@ uncaught errors still reach the terminal.`
     const configDir = flags['config-dir'] ?? this.config.configDir
 
     const skipFileLogging = process.env['VITEST'] === 'true'
-    let logFilePath: string | undefined
-    let logFile: Awaited<ReturnType<typeof pipeDebugLogsToLogFile>>['logFile'] | undefined
-    let stdoutWrite: typeof process.stdout.write = process.stdout.write.bind(process.stdout)
-    let restoreOutput = (): void => {}
+    const piped = skipFileLogging ? undefined : await pipeDebugLogsToLogFile(flags['log-path'])
+    const stdoutWrite = piped?.stdoutWrite ?? process.stdout.write.bind(process.stdout)
 
-    if (!skipFileLogging) {
-      const piped = await pipeDebugLogsToLogFile(flags['log-path'])
-      logFilePath = piped.logFilePath
-      logFile = piped.logFile
-      stdoutWrite = piped.stdoutWrite
-      restoreOutput = piped.restore
+    if (piped) {
       stdoutWrite(`To view logs, run: 5chan logs\n`)
       stdoutWrite(`For custom debug logging, restart with DEBUG env, e.g.: DEBUG='bitsocial:5chan-board-manager*,pkc*,pkc-js*' 5chan start\n`)
-      stdoutWrite(`Daemon log file: ${logFilePath}\n`)
-    }
-
-    // Also needed after a failed start or stop: the lines saying why are the last ones written,
-    // and neither process.exit() nor the error thrown out of run() waits for the stream.
-    let logFileFlushed: Promise<void> | undefined
-    const flushLogFile = (): Promise<void> => {
-      logFileFlushed ??= new Promise<void>((resolve) => {
-        if (logFile) logFile.end(() => resolve())
-        else resolve()
-      })
-      return logFileFlushed
+      stdoutWrite(`Daemon log file: ${piped.logFilePath}\n`)
     }
 
     let managerPromise: Promise<BoardManagers> | undefined
@@ -92,7 +75,7 @@ uncaught errors still reach the terminal.`
         exitCode = 1
       }
       try {
-        await flushLogFile()
+        piped?.close()
       } finally {
         clearTimeout(deadline)
         process.exit(exitCode)
@@ -140,12 +123,14 @@ uncaught errors still reach the terminal.`
     } catch (err) {
       process.removeListener('SIGINT', onSignal)
       process.removeListener('SIGTERM', onSignal)
-      if (logFilePath) {
+      if (piped) {
+        piped.close()
+        const { logFilePath } = piped
         const errorMsg = err instanceof Error ? err.message : String(err)
         stdoutWrite(`\nDaemon failed to start: ${errorMsg}\n\n`)
         try {
           const logContent = readFileSync(logFilePath, 'utf-8')
-          const lines = logContent.trimEnd().split('\n')
+          const lines = [...formatLogLines(logContent, false, {})]
           const lastLines = lines.slice(-10).join('\n')
           stdoutWrite(`Last log lines:\n${lastLines}\n\n`)
         } catch {
@@ -154,10 +139,6 @@ uncaught errors still reach the terminal.`
         stdoutWrite(`Full log: ${logFilePath}\n`)
         stdoutWrite(`Or run: 5chan logs\n`)
       }
-      // The CLI prints the error thrown here after the log file is closed. Hand stdout and
-      // stderr back first, so it reaches the terminal instead of a closed file.
-      restoreOutput()
-      await flushLogFile()
       throw err
     }
   }

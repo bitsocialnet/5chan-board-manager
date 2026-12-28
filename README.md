@@ -937,25 +937,42 @@ These are the keys pkc-js and bitsocial-cli use for their own lines, so one sear
 - A line logged before the RPC connection, such as a start failure while bitsocial-cli is down, has `publicKey` but no `name`.
 - Lines that are not about one board (`config reloaded: ...`) have no tags.
 
-**Daemon log file.** When `5chan start` runs, stdout and stderr are captured to a
-rotated log file under `$XDG_STATE_HOME/5chan/log/` (inside Docker: `/data/5chan/log/`).
-Each entry is prefixed with `[ISO-timestamp] [stdout|stderr]`. At most 5 files are
-retained; the oldest is deleted on each restart. Each file is capped at 20MB.
+**Daemon logs.** On Linux, `5chan start` writes to `$XDG_STATE_HOME/5chan/`
+(`/data/5chan/` inside Docker). Override this with `start --log-path DIR`
+and read the same directory with `logs --logPath DIR`. Standard output also
+goes to the terminal. Standard error goes to the log, with uncaught errors
+also shown on the terminal.
 
-stderr is suppressed on the terminal — only real uncaught errors reach it. Use
-`5chan logs` (or `5chan logs -f`) to view daemon output:
+Each run starts a private `5chan_daemon_<timestamp>.jsonl` file. At 20 MB
+the writer continues in `.1.jsonl`, `.2.jsonl` and so on. It preserves whole
+entries, even if a single entry exceeds 20 MB. The daemon keeps up to five
+runs and removes the oldest complete parts to keep the total within 100 MB.
+The current part stays intact.
+
+**Upgrade note.** Scripts reading the former `.log` files should switch to
+`5chan logs --json`. Each JSON line contains `seq` (sequence within this run),
+`time` (Unix milliseconds), `level`, `namespace`, `msg` and `tags`. Direct
+stream writes use the `stdout` or `stderr` namespace. The command still reads
+existing text runs. For those files it infers the level from the stream.
+
+The command reads the latest run in part order and applies filters before
+`--tail`. Use `--level log`, `--level error` or `--level trace` for one level.
+Time bounds include the specified timestamps. Text uses color on terminals
+unless `NO_COLOR` is set. Use `--color` or `--no-color` to override it.
 
 ```bash
 docker compose exec 5chan 5chan logs        # dump latest log
 docker compose exec 5chan 5chan logs -f     # stream live
-docker compose exec 5chan 5chan logs --stderr -f   # only pkc-logger output
+docker compose exec 5chan 5chan logs --stderr -f   # logger entries and standard error
+docker compose exec 5chan 5chan logs --level error --since 1h --json
+docker compose exec 5chan 5chan logs --since 2026-04-24T10:00:00Z --until 2026-04-24T11:00:00Z --no-color
 ```
 
 **Docker:** debug logging is **off** by default. The example compose files set
 `DEBUG=bitsocial:5chan-board-manager*` on the `5chan` service so daemon output
 flows into the log file. Because stderr is no longer teed to the terminal,
 `docker logs` will be quieter than before — use `5chan logs` to see the full
-debug stream. To silence the log file, drop the variable from your compose
+debug stream. To disable debug logging, drop the variable from your compose
 file (or override it to empty):
 
 ```yaml

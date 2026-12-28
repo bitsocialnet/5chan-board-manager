@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, existsSync
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { FSWatcher } from 'chokidar'
+import { daemonLogger } from './daemon-logger.js'
 import Logger, { type LogEntry } from '@pkcprotocol/pkc-logger'
 import { startBoardManagers } from './board-managers.js'
 import { loadConfig, saveBoardConfig, saveGlobalConfig } from './config-manager.js'
@@ -489,7 +490,7 @@ describe('startBoardManagers', () => {
     beforeEach(() => {
       Logger.enable('bitsocial:5chan-board-manager*')
       entries = []
-      stopListening = Logger.addListener((entry) => { entries.push(entry) })
+      stopListening = daemonLogger.addListener((entry) => { entries.push(entry) })
     })
 
     afterEach(() => {

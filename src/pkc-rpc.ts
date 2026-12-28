@@ -1,5 +1,6 @@
 import { asRpcError } from './rpc-error.js'
 import PKC from '@pkcprotocol/pkc-js'
+import { daemonLogger } from './daemon-logger.js'
 import { createRequire } from 'node:module'
 import type { PKCInstance } from './types.js'
 
@@ -45,6 +46,7 @@ export async function connectToPkcRpc(rpcUrl: string, userAgent?: string): Promi
   const connect = async (): Promise<PKCInstance> => {
     const instance = await PKC({
       pkcRpcClientsOptions: [rpcUrl],
+      logger: { instance: daemonLogger },
       userAgent: userAgent ?? `5chan-board-manager:${version}`,
     })
     instance.on('error', (err: unknown) => console.error('PKC RPC error:', asRpcError(err).message))

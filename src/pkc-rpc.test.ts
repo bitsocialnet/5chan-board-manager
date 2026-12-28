@@ -9,6 +9,7 @@ const { version } = require('../package.json') as { version: string }
 
 vi.mock('@pkcprotocol/pkc-js', () => ({ default: vi.fn() }))
 import PKC from '@pkcprotocol/pkc-js'
+import { daemonLogger } from './daemon-logger.js'
 const mockPKC = vi.mocked(PKC)
 
 function createMockInstance(state = 'connected') {
@@ -46,6 +47,7 @@ describe('connectToPkcRpc', () => {
     expect(await connectToPkcRpc('ws://localhost:9138', userAgent)).toBe(pkc)
     expect(mockPKC).toHaveBeenCalledWith({
       pkcRpcClientsOptions: ['ws://localhost:9138'],
+      logger: { instance: daemonLogger },
       userAgent: userAgent ?? `5chan-board-manager:${version}`,
     })
   })

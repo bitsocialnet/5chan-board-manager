@@ -94,6 +94,30 @@ describe('logs --follow (subprocess)', () => {
     child.kill('SIGTERM')
   }, 15_000)
 
+  it('follows partial UTF-8 records and multiple rotations with filters intact', async () => {
+    const dir = tmpDir()
+    const file = join(dir, '5chan_daemon_2026-04-24T10-00-00.000Z')
+    const record = (seq: number, msg: string, level = 'error') => JSON.stringify({
+      seq, level, msg, namespace: 'root', tags: {}, time: Date.parse(T1),
+    }) + '\n'
+    writeFileSync(file + '.jsonl', record(1, 'ready'))
+    const child = spawn('node', [binRun, 'logs', '--logPath', dir, '-f', '--json', '--level', 'error'], { cwd: projectRoot })
+    procs.push(child)
+    let stdout = ''
+    child.stdout.on('data', chunk => { stdout += chunk.toString() })
+    await waitFor(() => stdout, 'ready')
+    const next = Buffer.from(record(2, '文'))
+    const split = next.indexOf('文') + 1
+    appendFileSync(file + '.jsonl', next.subarray(0, split))
+    await sleep(500)
+    appendFileSync(file + '.jsonl', next.subarray(split))
+    writeFileSync(file + '.1.jsonl', record(3, 'middle') + record(4, 'skip', 'trace'))
+    writeFileSync(file + '.2.jsonl', record(5, 'finished'))
+    await waitFor(() => stdout, 'finished')
+    expect(stdout.trim().split('\n').map(line => JSON.parse(line).msg)).toEqual(['ready', '文', 'middle', 'finished'])
+    child.kill('SIGTERM')
+  }, 20_000)
+
   it('switches to a new log file when it appears', async () => {
     const dir = tmpDir()
     const firstFile = join(dir, '5chan_daemon_2026-04-24T10-00-00.000Z.log')

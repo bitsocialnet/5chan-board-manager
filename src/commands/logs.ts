@@ -1,222 +1,127 @@
 import { Flags, Command } from '@oclif/core'
 import fs from 'node:fs'
-import fsPromise from 'node:fs/promises'
 import path from 'node:path'
-import { LOG_PATH, LOG_FILE_PREFIX, LOG_FILE_SUFFIX } from '../defaults.js'
-import {
-  parseLogEntries,
-  filterByTimeRange,
-  filterByStream,
-  tailEntries,
-  parseTimestamp,
-  renderEntries,
-  type LogStream,
-} from '../log-parser.js'
+import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { LOG_PATH } from '../defaults.js'
+import { parseTimestamp } from '../log-parser.js'
+import { compareFiles, listLogFiles, type LogFile } from '../log-files.js'
+import { formatLogLines, levels, type LogOptions } from '../daemon-log-format.js'
+
+async function print(line: string): Promise<void> {
+  if (!process.stdout.write(line + '\n')) await once(process.stdout, 'drain')
+}
+
+// Return only complete records in follow mode. Advance by the bytes actually
+// consumed so a concurrent write or partial UTF-8 character is read next time.
+function readPart(file: LogFile, offset: number, follow: boolean): Buffer {
+  const descriptor = fs.openSync(file.filename, 'r')
+  try {
+    const size = fs.fstatSync(descriptor).size
+    const data = Buffer.allocUnsafe(Math.max(0, size - offset))
+    let used = 0
+    while (used < data.length) {
+      const bytes = fs.readSync(descriptor, data, used, data.length - used, offset + used)
+      if (!bytes) break
+      used += bytes
+    }
+    const read = data.subarray(0, used)
+    return follow ? read.subarray(0, read.lastIndexOf(10) + 1) : read
+  } finally { fs.closeSync(descriptor) }
+}
 
 export default class Logs extends Command {
-  static override description = 'View the latest 5chan daemon log file. By default dumps the full log and exits. Use --follow to stream new output in real-time (like tail -f).'
+  static override description = 'Read the latest 5chan daemon run, including rotated files. Use --follow to stream new entries.'
 
   static override flags = {
-    follow: Flags.boolean({
-      char: 'f',
-      description: 'Follow log output in real-time (like tail -f)',
-      default: false,
-    }),
-    tail: Flags.string({
-      char: 'n',
-      description: 'Number of log entries to show from the end. Use "all" to show everything.',
-      default: 'all',
-    }),
-    since: Flags.string({
-      description: 'Show logs since timestamp (ISO 8601, e.g. 2026-01-02T13:23:37Z) or relative time (e.g. 30s, 42m, 2h, 1d)',
-      required: false,
-    }),
-    until: Flags.string({
-      description: 'Show logs before timestamp (ISO 8601, e.g. 2026-01-02T13:23:37Z) or relative time (e.g. 30s, 42m, 2h, 1d)',
-      required: false,
-    }),
-    logPath: Flags.directory({
-      description: 'Specify the directory containing log files',
-      required: false,
-    }),
-    stdout: Flags.boolean({
-      description: 'Show only stdout log entries',
-      default: false,
-      exclusive: ['stderr'],
-    }),
-    stderr: Flags.boolean({
-      description: 'Show only stderr log entries (output of pkc-logger library)',
-      default: false,
-      exclusive: ['stdout'],
-    }),
+    follow: Flags.boolean({ char: 'f', description: 'Follow new entries across rotation and restarts' }),
+    tail: Flags.string({ char: 'n', description: 'Show the last N matching entries or "all"', default: 'all' }),
+    since: Flags.string({ description: 'Include entries since an ISO timestamp or relative time such as 30s, 5m, 2h or 1d' }),
+    until: Flags.string({ description: 'Include entries up to an ISO timestamp or relative time' }),
+    level: Flags.string({ options: levels, description: 'Show only entries at this level' }),
+    json: Flags.boolean({ description: 'Print one JSON object per line' }),
+    color: Flags.boolean({ allowNo: true, description: 'Color human-readable output (automatic on terminals)' }),
+    logPath: Flags.directory({ description: 'Specify the directory containing log files' }),
+    stdout: Flags.boolean({ description: 'Only standard output', exclusive: ['stderr'] }),
+    stderr: Flags.boolean({ description: 'Only standard error and logger entries', exclusive: ['stdout'] }),
   }
 
   static override examples = [
     '5chan logs',
-    '5chan logs -f',
-    '5chan logs -n 50',
-    '5chan logs --since 5m',
+    '5chan logs -f --level error',
+    '5chan logs -n 50 --json',
+    '5chan logs --since 5m --no-color',
     '5chan logs --since 2026-01-02T13:23:37Z --until 2026-01-02T14:00:00Z',
-    '5chan logs --since 1h -f',
-    '5chan logs --stdout',
-    '5chan logs --stderr',
     '5chan logs --stdout -f',
   ]
 
-  async _findLatestLogFile(logPath: string): Promise<string> {
-    let entries
-    try {
-      entries = await fsPromise.readdir(logPath, { withFileTypes: true })
-    } catch {
-      this.error(`Log directory does not exist: ${logPath}\nHave you started the daemon yet?`)
-    }
-    const logFiles = entries
-      .filter(entry => entry.isFile() && entry.name.startsWith(LOG_FILE_PREFIX) && entry.name.endsWith(LOG_FILE_SUFFIX))
-      .map(entry => entry.name)
-      .sort()
-    if (logFiles.length === 0) {
-      this.error(`No log files found in ${logPath}\nHave you started the daemon yet?`)
-    }
-    return path.join(logPath, logFiles[logFiles.length - 1]!)
-  }
-
   async run(): Promise<void> {
     const { flags } = await this.parse(Logs)
-    const logPath = flags.logPath ?? LOG_PATH
-    const latestLogFile = await this._findLatestLogFile(logPath)
-
-    let since: Date | undefined
-    let until: Date | undefined
+    const dir = flags.logPath ?? LOG_PATH
+    const options: LogOptions = {
+      level: flags.level,
+      json: flags.json,
+      color: flags.color ?? Boolean(process.stdout.isTTY && !process.env.NO_COLOR),
+      stream: flags.stdout ? 'stdout' : flags.stderr ? 'stderr' : undefined,
+    }
     try {
-      since = flags.since ? parseTimestamp(flags.since) : undefined
-      until = flags.until ? parseTimestamp(flags.until) : undefined
-    } catch (err) {
-      this.error(err instanceof Error ? err.message : String(err))
+      if (flags.since !== undefined) options.since = parseTimestamp(flags.since).getTime()
+      if (flags.until !== undefined) options.until = parseTimestamp(flags.until).getTime()
+    } catch (error) {
+      this.error(error instanceof Error ? error.message : String(error))
+    }
+    const limit = flags.tail === 'all' ? undefined : Number(flags.tail)
+    if (limit !== undefined && (!/^\d+$/.test(flags.tail) || !Number.isSafeInteger(limit))) {
+      this.error('Invalid --tail value. Use a non-negative integer or "all".')
     }
 
-    const streamFilter: LogStream | undefined = flags.stdout ? 'stdout' : flags.stderr ? 'stderr' : undefined
-
-    if (!flags.follow) {
-      const content = await fsPromise.readFile(latestLogFile, 'utf-8')
-      const entries = parseLogEntries(content)
-      const filtered = filterByTimeRange(entries, since, until)
-      const streamFiltered = streamFilter ? filterByStream(filtered, streamFilter) : filtered
-      let tailed
-      try {
-        tailed = tailEntries(streamFiltered, flags.tail)
-      } catch (err) {
-        this.error(err instanceof Error ? err.message : String(err))
-      }
-      const output = renderEntries(tailed)
-      if (output) process.stdout.write(output + '\n')
-      return
+    let files: LogFile[]
+    try { files = listLogFiles(dir) } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') this.error('Log directory does not exist: ' + dir)
+      throw error
     }
+    const latest = files.at(-1)
+    if (!latest) this.error('No log files found in ' + dir + '\nHave you started the daemon yet?')
+    files = files.filter(file => file.run === latest.run)
 
-    // Follow mode
-    let currentLogFile = latestLogFile
-    const existingContent = await fsPromise.readFile(currentLogFile, 'utf-8')
-    const entries = parseLogEntries(existingContent)
-    const filtered = filterByTimeRange(entries, since, until)
-    const streamFiltered = streamFilter ? filterByStream(filtered, streamFilter) : filtered
-    let tailed
-    try {
-      tailed = tailEntries(streamFiltered, flags.tail)
-    } catch (err) {
-      this.error(err instanceof Error ? err.message : String(err))
-    }
-    const initialOutput = renderEntries(tailed)
-    if (initialOutput) process.stdout.write(initialOutput + '\n')
-
-    const stat = await fsPromise.stat(currentLogFile)
-    let position = stat.size
-    let pendingBuffer = ''
-
-    const readNewData = async (): Promise<void> => {
-      try {
-        const currentStat = await fsPromise.stat(currentLogFile)
-        if (currentStat.size > position) {
-          const fd = await fsPromise.open(currentLogFile, 'r')
-          const buf = new Uint8Array(currentStat.size - position)
-          const { bytesRead } = await fd.read(buf, 0, buf.length, position)
-          await fd.close()
-          position += bytesRead
-          const chunk = pendingBuffer + new TextDecoder().decode(buf.subarray(0, bytesRead))
-          const lastNewline = chunk.lastIndexOf('\n')
-          if (lastNewline === -1) {
-            pendingBuffer = chunk
-            return
-          }
-          pendingBuffer = chunk.slice(lastNewline + 1)
-          const completeText = chunk.slice(0, lastNewline + 1)
-          if (!since && !until && !streamFilter) {
-            process.stdout.write(completeText)
-          } else {
-            const newEntries = parseLogEntries(completeText.replace(/\n$/, ''))
-            const filteredNew = filterByTimeRange(newEntries, since, until)
-            const streamFilteredNew = streamFilter ? filterByStream(filteredNew, streamFilter) : filteredNew
-            const output = renderEntries(streamFilteredNew)
-            if (output) process.stdout.write(output + '\n')
-          }
+    let initial = true
+    let current: LogFile | undefined
+    let offset = 0
+    const tail: string[] = []
+    let matches = 0
+    for (;;) {
+      for (const file of files) {
+        if (current && compareFiles(file, current) < 0) continue
+        if (current?.filename !== file.filename) {
+          if (!initial) process.stderr.write('--- switched to new log file: ' + path.basename(file.filename) + ' ---\n')
+          current = file
+          offset = 0
         }
-      } catch {
-        /* file may have been rotated or deleted */
-      }
-    }
-
-    const checkForNewLogFile = async (): Promise<void> => {
-      try {
-        const newestFile = await this._findLatestLogFile(logPath)
-        if (newestFile === currentLogFile) return
-
-        if (pendingBuffer) {
-          if (!since && !until && !streamFilter) {
-            process.stdout.write(pendingBuffer + '\n')
-          } else {
-            const pbEntries = parseLogEntries(pendingBuffer)
-            const pbFiltered = filterByTimeRange(pbEntries, since, until)
-            const pbStreamFiltered = streamFilter ? filterByStream(pbFiltered, streamFilter) : pbFiltered
-            const pbOutput = renderEntries(pbStreamFiltered)
-            if (pbOutput) process.stdout.write(pbOutput + '\n')
-          }
+        let bytes: Buffer
+        try {
+          bytes = readPart(file, offset, flags.follow)
+        } catch (error) {
+          // Retention can delete a part after readdir and before open.
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+          throw error
         }
-
-        fs.unwatchFile(currentLogFile, readNewData)
-        currentLogFile = newestFile
-        pendingBuffer = ''
-        process.stderr.write(`\n--- switched to new log file: ${path.basename(newestFile)} ---\n\n`)
-
-        const newContent = await fsPromise.readFile(currentLogFile, 'utf-8')
-        if (newContent) {
-          if (!since && !until && !streamFilter) {
-            process.stdout.write(newContent)
-          } else {
-            const newEntries = parseLogEntries(newContent.replace(/\n$/, ''))
-            const filteredNew = filterByTimeRange(newEntries, since, until)
-            const streamFilteredNew = streamFilter ? filterByStream(filteredNew, streamFilter) : filteredNew
-            const output = renderEntries(streamFilteredNew)
-            if (output) process.stdout.write(output + '\n')
-          }
+        offset += bytes.length
+        const legacy = file.filename.endsWith('.log')
+        for (const line of formatLogLines(bytes.toString('utf8'), legacy, options)) {
+          if (initial && limit !== undefined) {
+            if (limit > 0) tail[matches++ % limit] = line
+          } else await print(line)
         }
-
-        const newStat = await fsPromise.stat(currentLogFile)
-        position = newStat.size
-        fs.watchFile(currentLogFile, { interval: 300 }, readNewData)
-      } catch {
-        /* directory listing failed or file disappeared — retry next cycle */
       }
+      if (initial) {
+        for (let i = 0; i < tail.length; i++) await print(tail[(matches + i) % tail.length]!)
+        tail.length = 0
+        initial = false
+      }
+      if (!flags.follow) return
+      // A single polling loop drains every intermediate part in order.
+      await sleep(300)
+      files = listLogFiles(dir)
     }
-
-    fs.watchFile(currentLogFile, { interval: 300 }, readNewData)
-    const newFileCheckInterval = setInterval(checkForNewLogFile, 3000)
-
-    const cleanup = (): void => {
-      clearInterval(newFileCheckInterval)
-      fs.unwatchFile(currentLogFile, readNewData)
-      process.exit(0)
-    }
-    process.on('SIGINT', cleanup)
-    process.on('SIGTERM', cleanup)
-
-    await new Promise<void>(() => {})
   }
 }
