@@ -29,6 +29,20 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # The integration jobs override this image with their local build.
+      - name: Check the published image in both examples
+        shell: bash
+        run: |
+          manager_image() {
+            docker compose -f "$1" config --format json | jq -er '.services["5chan"].image'
+          }
+          image=$(manager_image docker-compose.example.yml)
+          standalone=$(manager_image docker-compose.standalone.example.yml)
+          if [[ ! $image =~ ^ghcr\.io/bitsocialnet/5chan-board-manager@sha256:[0-9a-f]{64}$ || $image != "$standalone" ]]; then
+            echo "Both examples must pin the same Board Manager image by digest." >&2
+            exit 1
+          fi
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 

@@ -29,7 +29,8 @@
 
 services:
   5chan:
-    image: ghcr.io/bitsocialnet/5chan-board-manager:latest
+    # v0.4.0, both platforms. See "Updating the Board Manager image" in README.md.
+    image: ghcr.io/bitsocialnet/5chan-board-manager@sha256:c36d68a950b0b2f474767538c435e1a75bc0743f97b3df7dac1902dc34afcc24
     container_name: 5chan
     restart: unless-stopped
     extra_hosts:

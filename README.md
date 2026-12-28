@@ -112,16 +112,52 @@ All fields except each board's `publicKey` are optional:
 
 ## Installation
 
-Docker is the only supported install path. The published image
-(`ghcr.io/bitsocialnet/5chan-board-manager:latest`) is built and tested with the
-bitsocial-cli version the default preset assumes (pinned in the compose files;
-the board manager needs bitsocial-cli **0.20.0 or newer**: its pkc-js 0.0.165 passes page
-sorts the logger that the preset's `@pkcprotocol/active-page-sort` release uses),
-including the `@bitsocial/spam-blocker-challenge` and `@pkcprotocol/active-page-sort`
-packages that the preset references. Running 5chan
-outside Docker — or against a bitsocial-cli you manage yourself — is possible
-but unsupported; you will have to keep the challenge and auth-key wiring in
-sync by hand (see [Standalone](#standalone-bitsocial-cli-already-running) below).
+Docker is the only supported install path. The Compose examples on `master`
+pin **Board Manager v0.4.0** [by digest](#updating-the-board-manager-image).
+Maintainers update these pins manually, so the examples can lag behind new
+releases and the generated commands below. Use the
+[v0.4.0 command reference](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/README.md#commands)
+for the pinned image. Check an existing installation with
+`docker compose exec 5chan 5chan --version`.
+
+The v0.4.0 full-stack tests used bitsocial-cli 0.22.0. The board manager
+needs **0.20.0 or newer** because its pkc-js 0.0.165 passes the logger to
+`@pkcprotocol/active-page-sort`. The default preset also uses
+`@bitsocial/spam-blocker-challenge`. If you run a
+[standalone node](#standalone-bitsocial-cli-already-running), keep the
+challenge packages and auth key in sync yourself.
+
+### Updating the Board Manager image
+
+The manager can administer the boards on your node. With host networking
+it can also reach the host's loopback services. Pinning the image by digest
+keeps a later push to the same tag from changing the code on the next pull.
+
+Review the [release](https://github.com/bitsocialnet/5chan-board-manager/releases)
+and its Docker publish run before upgrading. Inspect the tag you reviewed
+(`0.4.0` here) and compare the top-level `Digest` with that run's published
+digest. Use the multi-platform index, so Docker can select the right image
+for your CPU.
+
+```bash
+docker buildx imagetools inspect ghcr.io/bitsocialnet/5chan-board-manager:0.4.0
+```
+
+In your existing Compose file, set the `5chan` service's `image` to
+`ghcr.io/bitsocialnet/5chan-board-manager@sha256:<digest>`, replacing
+`<digest>` with the 64 hex digits. Keep a copy of the previous image
+reference for rollback. To update just the manager, run
+
+```bash
+docker compose pull 5chan
+docker compose up -d --no-deps 5chan
+docker compose ps 5chan
+```
+
+When maintaining these examples, review each new runtime release and check
+the daemon version used in its full-stack test. Update both digest pins,
+their version comments and the matching command reference in one PR.
+Publishing a new tag alone leaves existing pins unchanged.
 
 ### Docker Compose (recommended)
 
