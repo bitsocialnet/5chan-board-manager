@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, renameSync, readdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, renameSync, readdirSync, readFileSync, statSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, hostname } from 'node:os'
 import { createRequire } from 'node:module'
@@ -1676,10 +1676,17 @@ describe('board manager logic', () => {
       const nextState: BoardManagerState = { signers: {}, archivedThreads: {}, holdArchivingUntilUpdatedAt: 12345 }
       const manager = await startBoardManager({ communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir })
       mockSub.stop.mockImplementationOnce(async () => {
+        const lockPath = statePath + '.lock'
+        const mtime = statSync(lockPath).mtime
         rmSync(boardDir, { recursive: true })
         mkdirSync(boardDir)
         saveState(statePath, nextState)
-        if (relocked) mkdirSync(statePath + '.lock')
+        if (relocked) {
+          mkdirSync(lockPath)
+          // Both owners can land in the same filesystem timestamp tick.
+          utimesSync(lockPath, mtime, mtime)
+          expect(statSync(lockPath).mtime.getTime()).toBe(mtime.getTime())
+        }
       })
       await manager.stop()
       expect(loadState(statePath)).toEqual(nextState)

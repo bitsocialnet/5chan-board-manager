@@ -97,9 +97,12 @@ export async function acquireLock(statePath: string): Promise<FileLock> {
     isCurrent,
     release: async () => {
       if (descriptor === undefined) return
-      closeSync(descriptor)
+      // Keep the original inode pinned until the library has checked the
+      // directory identity and finished releasing its lease.
+      const held = descriptor
       descriptor = undefined
       try { await release() } catch { /* already released or compromised — ignore */ }
+      finally { closeSync(held) }
     },
   }
 }
