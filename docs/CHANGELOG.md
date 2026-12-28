@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.0](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.10...v0.4.0) (2026-12-28)
+
+### ⚠ BREAKING CHANGES
+
+* **logs:** the daemon now writes JSONL by default. Use 5chan logs --json for scripts. Existing text logs remain readable.
+
+### Features
+
+* **logs:** rotate structured daemon logs and follow every part ([#45](https://github.com/bitsocialnet/5chan-board-manager/issues/45)) ([4bb3543](https://github.com/bitsocialnet/5chan-board-manager/commit/4bb3543e430deff5fd2c4f6c98dd09d2e85e3848)), closes [#31](https://github.com/bitsocialnet/5chan-board-manager/issues/31)
+
 ## [0.3.10](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.9...v0.3.10) (2026-12-28)
 
 ### Bug Fixes

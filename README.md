@@ -530,7 +530,7 @@ EXAMPLES
   $ 5chan board add my-board.bso --apply-defaults --defaults-preset ./my-preset.json
 ```
 
-_See code: [src/commands/board/add.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.10/src/commands/board/add.ts)_
+_See code: [src/commands/board/add.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/src/commands/board/add.ts)_
 
 ## `5chan board edit BOARD`
 
@@ -581,7 +581,7 @@ EXAMPLES
   $ 5chan board edit random.bso -i
 ```
 
-_See code: [src/commands/board/edit.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.10/src/commands/board/edit.ts)_
+_See code: [src/commands/board/edit.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/src/commands/board/edit.ts)_
 
 ## `5chan board list`
 
@@ -605,7 +605,7 @@ EXAMPLES
   $ 5chan board list
 ```
 
-_See code: [src/commands/board/list.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.10/src/commands/board/list.ts)_
+_See code: [src/commands/board/list.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/src/commands/board/list.ts)_
 
 ## `5chan board remove BOARD`
 
@@ -635,7 +635,7 @@ EXAMPLES
   $ 5chan board remove random.bso
 ```
 
-_See code: [src/commands/board/remove.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.10/src/commands/board/remove.ts)_
+_See code: [src/commands/board/remove.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/src/commands/board/remove.ts)_
 
 ## `5chan defaults set`
 
@@ -675,7 +675,7 @@ EXAMPLES
   $ 5chan defaults set -i
 ```
 
-_See code: [src/commands/defaults/set.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.10/src/commands/defaults/set.ts)_
+_See code: [src/commands/defaults/set.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/src/commands/defaults/set.ts)_
 
 ## `5chan help [COMMAND]`
 
@@ -699,49 +699,44 @@ _See code: [@oclif/plugin-help](https://github.com/oclif/plugin-help/blob/v6.2.3
 
 ## `5chan logs`
 
-View the latest 5chan daemon log file. By default dumps the full log and exits. Use --follow to stream new output in real-time (like tail -f).
+Read the latest 5chan daemon run, including rotated files. Use --follow to stream new entries.
 
 ```
 USAGE
-  $ 5chan logs [-f] [-n <value>] [--since <value>] [--until <value>] [--logPath <value>] [--stdout |
-    --stderr]
+  $ 5chan logs [-f] [-n <value>] [--since <value>] [--until <value>] [--level log|error|trace] [--json]
+    [--color] [--logPath <value>] [--stdout | --stderr]
 
 FLAGS
-  -f, --follow           Follow log output in real-time (like tail -f)
-  -n, --tail=<value>     [default: all] Number of log entries to show from the end. Use "all" to show everything.
+  -f, --follow           Follow new entries across rotation and restarts
+  -n, --tail=<value>     [default: all] Show the last N matching entries or "all"
+      --[no-]color       Color human-readable output (automatic on terminals)
+      --json             Print one JSON object per line
+      --level=<option>   Show only entries at this level
+                         <options: log|error|trace>
       --logPath=<value>  Specify the directory containing log files
-      --since=<value>    Show logs since timestamp (ISO 8601, e.g. 2026-01-02T13:23:37Z) or relative time (e.g. 30s,
-                         42m, 2h, 1d)
-      --stderr           Show only stderr log entries (output of pkc-logger library)
-      --stdout           Show only stdout log entries
-      --until=<value>    Show logs before timestamp (ISO 8601, e.g. 2026-01-02T13:23:37Z) or relative time (e.g. 30s,
-                         42m, 2h, 1d)
+      --since=<value>    Include entries since an ISO timestamp or relative time such as 30s, 5m, 2h or 1d
+      --stderr           Only standard error and logger entries
+      --stdout           Only standard output
+      --until=<value>    Include entries up to an ISO timestamp or relative time
 
 DESCRIPTION
-  View the latest 5chan daemon log file. By default dumps the full log and exits. Use --follow to stream new output in
-  real-time (like tail -f).
+  Read the latest 5chan daemon run, including rotated files. Use --follow to stream new entries.
 
 EXAMPLES
   $ 5chan logs
 
-  $ 5chan logs -f
+  $ 5chan logs -f --level error
 
-  $ 5chan logs -n 50
+  $ 5chan logs -n 50 --json
 
-  $ 5chan logs --since 5m
+  $ 5chan logs --since 5m --no-color
 
   $ 5chan logs --since 2026-01-02T13:23:37Z --until 2026-01-02T14:00:00Z
-
-  $ 5chan logs --since 1h -f
-
-  $ 5chan logs --stdout
-
-  $ 5chan logs --stderr
 
   $ 5chan logs --stdout -f
 ```
 
-_See code: [src/commands/logs.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.10/src/commands/logs.ts)_
+_See code: [src/commands/logs.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/src/commands/logs.ts)_
 
 ## `5chan start`
 
@@ -779,7 +774,7 @@ EXAMPLES
   $ 5chan start --log-path /var/log/5chan
 ```
 
-_See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.10/src/commands/start.ts)_
+_See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.4.0/src/commands/start.ts)_
 <!-- commandsstop -->
 
 ## Config Hot-Reload
