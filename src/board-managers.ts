@@ -1,3 +1,4 @@
+import { asRpcError } from './rpc-error.js'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
@@ -67,7 +68,7 @@ export async function startBoardManagers(
   }
 
   function recordStartFailure(publicKey: string, err: unknown): void {
-    const error = err instanceof Error ? err : new Error(String(err))
+    const error = asRpcError(err)
     const failures = (startRetries.get(publicKey)?.failures ?? 0) + 1
     const retryDelayMs = Math.min(START_RETRY_BASE_MS * 2 ** (failures - 1), START_RETRY_MAX_MS)
     startRetries.set(publicKey, { failures, retryAt: Date.now() + retryDelayMs })
@@ -206,7 +207,7 @@ export async function startBoardManagers(
           boardLog(publicKey)(`stopping board manager for removed board ${publicKey}`)
           await stopOnce(manager)
         } catch (err) {
-          boardLog(publicKey).error(`failed to stop board manager for ${publicKey}: ${err}`)
+          boardLog(publicKey).error(`failed to stop board manager for ${publicKey}: ${asRpcError(err).message}`)
         }
         boardManagers.delete(publicKey)
       }
@@ -224,7 +225,7 @@ export async function startBoardManagers(
           boardLog(board.publicKey)(`stopping board manager for changed board ${board.publicKey}`)
           await stopOnce(manager)
         } catch (err) {
-          boardLog(board.publicKey).error(`failed to stop board manager for ${board.publicKey}: ${err}`)
+          boardLog(board.publicKey).error(`failed to stop board manager for ${board.publicKey}: ${asRpcError(err).message}`)
         }
         boardManagers.delete(board.publicKey)
       }
@@ -375,7 +376,7 @@ export async function startBoardManagers(
           try {
             await stopOnce(manager)
           } catch (err) {
-            boardLog(publicKey).error(`error stopping board manager for ${publicKey}: ${err}`)
+            boardLog(publicKey).error(`error stopping board manager for ${publicKey}: ${asRpcError(err).message}`)
             throw err
           }
         }),

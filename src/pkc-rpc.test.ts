@@ -22,7 +22,7 @@ function createMockInstance(state = 'connected') {
 }
 
 describe('connectToPkcRpc', () => {
-  beforeEach(() => mockPKC.mockReset())
+  beforeEach(() => { mockPKC.mockReset() })
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks() })
 
   it('waits for communitieschange, including an empty list, and removes startup listeners', async () => {
@@ -74,6 +74,34 @@ describe('connectToPkcRpc', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(instance.destroy).toHaveBeenCalledOnce()
     expect(instance.listenerCount('communitieschange')).toBe(0)
+  })
+
+  it('describes both refused addresses from a WebSocket ErrorEvent during startup', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { instance, pkc } = createMockInstance('connecting')
+    mockPKC.mockResolvedValue(pkc)
+    const result = connectToPkcRpc('ws://localhost:9138').catch((error: unknown) => error)
+    await Promise.resolve()
+    const messages = ['connect ECONNREFUSED ::1:9138', 'connect ECONNREFUSED 127.0.0.1:9138']
+    const event = { type: 'error', message: '', error: new AggregateError(messages.map((text) => new Error(text))) }
+    instance.emit('error', event)
+    expect(await result).toBeInstanceOf(Error)
+    expect(await result).toMatchObject({ message: messages.join(', '), cause: event })
+    expect(report).toHaveBeenCalledWith('PKC RPC error:', messages.join(', '))
+    expect(instance.destroy).toHaveBeenCalledOnce()
+  })
+
+  it('uses the code when a rejected aggregate has no messages', async () => {
+    const error = Object.assign(new AggregateError([]), { code: 'ECONNREFUSED' })
+    mockPKC.mockRejectedValueOnce(error)
+    await expect(connectToPkcRpc('ws://localhost:9138')).rejects.toMatchObject({ message: 'ECONNREFUSED', cause: error })
+  })
+
+  it('reports the connection failure without the RPC credentials or private path', async () => {
+    const rpcUrl = 'ws://name:password@localhost:9138/secret?token=key'
+    const error = new Error(`connection failed for ${rpcUrl}`)
+    mockPKC.mockRejectedValueOnce(error)
+    await expect(connectToPkcRpc(rpcUrl)).rejects.toMatchObject({ message: 'connection failed for localhost:9138', cause: error })
   })
 
   it('rejects connection errors even if SDK cleanup hangs', async () => {
