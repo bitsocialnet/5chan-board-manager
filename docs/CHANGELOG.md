@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.4.1...v0.4.2) (2026-12-28)
+
+### Bug Fixes
+
+* keep clean installs working with Node 22 and npm 10 ([#47](https://github.com/bitsocialnet/5chan-board-manager/issues/47)) ([49ae2c5](https://github.com/bitsocialnet/5chan-board-manager/commit/49ae2c52745ce32becbf03e13389ac233bc8c5d5))
+
 ## [0.4.1](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.4.0...v0.4.1) (2026-12-28)
 
 ## [0.4.0](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.10...v0.4.0) (2026-12-28)
