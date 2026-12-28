@@ -1,34 +1,37 @@
 import { readFileSync, writeFileSync, mkdirSync, renameSync, unlinkSync, readdirSync, rmSync, type Dirent } from 'node:fs'
 import { join, dirname } from 'node:path'
-import type { BoardConfig, GlobalConfig, ModerationReasons, MultiBoardConfig } from './types.js'
+import { looksLikePublicKey } from './communities.js'
+import type { BoardConfig, GlobalConfig, InvalidBoardConfig, ModerationReasons, MultiBoardConfig } from './types.js'
 
 /** Return the path to global.json inside a config directory */
 export function globalConfigPath(configDir: string): string {
   return join(configDir, 'global.json')
 }
 
-/** Return the directory for a specific board */
-export function boardDir(configDir: string, address: string): string {
-  return join(configDir, 'boards', address)
+/** Return the directory for a specific board, named after its community's public key */
+export function boardDir(configDir: string, publicKey: string): string {
+  return join(configDir, 'boards', publicKey)
 }
 
 /** Return the path to a board config file inside the board's subdirectory */
-export function boardConfigPath(configDir: string, address: string): string {
-  return join(configDir, 'boards', address, 'config.json')
+export function boardConfigPath(configDir: string, publicKey: string): string {
+  return join(configDir, 'boards', publicKey, 'config.json')
 }
 
 /**
- * Load a full MultiBoardConfig by reading global.json + boards/*.json.
+ * Load a full MultiBoardConfig by reading global.json + boards/<publicKey>/config.json.
  * Returns a default config with empty boards when directories/files are missing.
- * Throws on invalid JSON or validation errors.
+ * Throws on an invalid global config. A board whose config cannot be loaded is listed in
+ * `invalidBoards` instead, so one bad directory does not take the other boards down.
  */
 export function loadConfig(configDir: string): MultiBoardConfig {
   const global = loadGlobalConfig(configDir)
-  const boards = loadAllBoardConfigs(configDir)
+  const { boards, invalidBoards } = loadAllBoardConfigs(configDir)
 
   return {
     ...global,
     boards,
+    ...(invalidBoards.length > 0 ? { invalidBoards } : {}),
   }
 }
 
@@ -105,8 +108,12 @@ export function loadBoardConfig(filePath: string): BoardConfig {
 
   const board = parsed as Record<string, unknown>
 
-  if (typeof board.address !== 'string' || board.address.trim() === '') {
-    throw new Error(`Board config "${filePath}": address must be a non-empty string`)
+  if (board.address !== undefined) {
+    throw new Error(`Board config "${filePath}": "address" is no longer supported, a board is identified by "publicKey" (the public key of its community) and lives in boards/<publicKey>/`)
+  }
+
+  if (typeof board.publicKey !== 'string' || !looksLikePublicKey(board.publicKey)) {
+    throw new Error(`Board config "${filePath}": publicKey must be the public key of the board's community`)
   }
 
   validateNumericFields(board, 'board', filePath)
@@ -117,43 +124,42 @@ export function loadBoardConfig(filePath: string): BoardConfig {
 
 /**
  * Load all board configs from the boards/ subdirectory.
- * Each board is a subdirectory containing a config.json file.
- * Returns [] if the directory doesn't exist.
- * Validates each directory and checks for duplicates.
+ * Each board is a subdirectory, named after its community's public key, containing a config.json
+ * that names the same key. Returns no boards if the directory doesn't exist.
+ * A directory that fails to load is reported in `invalidBoards` and skipped.
  */
-function loadAllBoardConfigs(configDir: string): BoardConfig[] {
+function loadAllBoardConfigs(configDir: string): { boards: BoardConfig[]; invalidBoards: InvalidBoardConfig[] } {
   const boardsDir = join(configDir, 'boards')
   let entries: Dirent[]
   try {
     entries = readdirSync(boardsDir, { withFileTypes: true })
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return []
+      return { boards: [], invalidBoards: [] }
     }
     throw new Error(`Failed to read boards directory "${boardsDir}": ${(err as Error).message}`)
   }
 
   const dirs = entries.filter((e) => e.isDirectory()).map((e) => e.name).sort()
   const boards: BoardConfig[] = []
-  const seen = new Set<string>()
+  const invalidBoards: InvalidBoardConfig[] = []
 
   for (const dirName of dirs) {
     const filePath = join(boardsDir, dirName, 'config.json')
-    const board = loadBoardConfig(filePath)
-
-    // Validate directory name matches address
-    if (dirName !== board.address) {
-      throw new Error(`Board config "${filePath}": directory name "${dirName}" does not match address "${board.address}" (expected directory "${board.address}")`)
+    try {
+      const board = loadBoardConfig(filePath)
+      // The directory name is the board's identity on disk (state and lock live in it), so a
+      // config naming another key would run one community on another community's signer state.
+      if (dirName !== board.publicKey) {
+        throw new Error(`Board config "${filePath}": directory name "${dirName}" does not match publicKey "${board.publicKey}"`)
+      }
+      boards.push(board)
+    } catch (err) {
+      invalidBoards.push({ dirName, error: err instanceof Error ? err : new Error(String(err)) })
     }
-
-    if (seen.has(board.address)) {
-      throw new Error(`Board config "${filePath}": duplicate board address "${board.address}"`)
-    }
-    seen.add(board.address)
-    boards.push(board)
   }
 
-  return boards
+  return { boards, invalidBoards }
 }
 
 /**
@@ -165,50 +171,23 @@ export function saveGlobalConfig(configDir: string, config: GlobalConfig): void 
 }
 
 /**
- * Save a board config to boards/{address}.json with atomic write.
+ * Save a board config to boards/{publicKey}/config.json with atomic write.
  */
 export function saveBoardConfig(configDir: string, board: BoardConfig): void {
-  const filePath = boardConfigPath(configDir, board.address)
+  const filePath = boardConfigPath(configDir, board.publicKey)
   atomicWriteJson(filePath, board)
-}
-
-/**
- * Rename a board directory when the board's address changes.
- * Renames boards/{oldAddress}/ to boards/{newAddress}/ and updates the address
- * field inside config.json. Throws if the new address already has a directory.
- */
-export function renameBoardConfig(configDir: string, oldAddress: string, newAddress: string): void {
-  const oldDir = boardDir(configDir, oldAddress)
-  const newDir = boardDir(configDir, newAddress)
-
-  // Check for conflict
-  try {
-    readdirSync(newDir)
-    throw new Error(`Board config for "${newAddress}" already exists, cannot rename from "${oldAddress}"`)
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
-  }
-
-  // Rename directory
-  renameSync(oldDir, newDir)
-
-  // Update address field in config.json
-  const configPath = join(newDir, 'config.json')
-  const oldConfig = loadBoardConfig(configPath)
-  const newConfig: BoardConfig = { ...oldConfig, address: newAddress }
-  atomicWriteJson(configPath, newConfig)
 }
 
 /**
  * Delete a board directory and all its contents. Throws if not found.
  */
-export function deleteBoardConfig(configDir: string, address: string): void {
-  const dir = boardDir(configDir, address)
+export function deleteBoardConfig(configDir: string, publicKey: string): void {
+  const dir = boardDir(configDir, publicKey)
   try {
     rmSync(dir, { recursive: true })
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error(`Board "${address}" not found in config`)
+      throw new Error(`Board "${publicKey}" not found in config`)
     }
     throw err
   }
@@ -222,8 +201,8 @@ export function deleteBoardConfig(configDir: string, address: string): void {
  */
 export function updateBoardConfig(
   board: BoardConfig,
-  updates: Partial<Omit<BoardConfig, 'address'>>,
-  resetFields?: ReadonlyArray<keyof Omit<BoardConfig, 'address'>>,
+  updates: Partial<Omit<BoardConfig, 'publicKey'>>,
+  resetFields?: ReadonlyArray<keyof Omit<BoardConfig, 'publicKey'>>,
 ): BoardConfig {
   if (resetFields) {
     for (const field of resetFields) {
@@ -302,18 +281,18 @@ export function diffBoards(
   oldConfig: MultiBoardConfig,
   newConfig: MultiBoardConfig,
 ): { added: BoardConfig[]; removed: string[]; changed: BoardConfig[] } {
-  const oldAddresses = new Set(oldConfig.boards.map((b) => b.address))
-  const newAddresses = new Set(newConfig.boards.map((b) => b.address))
-  const oldByAddress = new Map(oldConfig.boards.map((b) => [b.address, b]))
+  const oldKeys = new Set(oldConfig.boards.map((b) => b.publicKey))
+  const newKeys = new Set(newConfig.boards.map((b) => b.publicKey))
+  const oldByKey = new Map(oldConfig.boards.map((b) => [b.publicKey, b]))
 
-  const added = newConfig.boards.filter((b) => !oldAddresses.has(b.address))
+  const added = newConfig.boards.filter((b) => !oldKeys.has(b.publicKey))
   const removed = oldConfig.boards
-    .filter((b) => !newAddresses.has(b.address))
-    .map((b) => b.address)
+    .filter((b) => !newKeys.has(b.publicKey))
+    .map((b) => b.publicKey)
 
   const changed: BoardConfig[] = []
   for (const newBoard of newConfig.boards) {
-    const oldBoard = oldByAddress.get(newBoard.address)
+    const oldBoard = oldByKey.get(newBoard.publicKey)
     if (oldBoard && boardConfigChanged(oldBoard, newBoard)) {
       changed.push(newBoard)
     }
@@ -323,7 +302,7 @@ export function diffBoards(
 }
 
 /** Atomic write: write to .tmp, then rename */
-function atomicWriteJson(filePath: string, data: unknown): void {
+export function atomicWriteJson(filePath: string, data: unknown): void {
   mkdirSync(dirname(filePath), { recursive: true })
   const tmpPath = filePath + '.tmp'
   try {

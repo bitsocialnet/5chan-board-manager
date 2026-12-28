@@ -48,27 +48,33 @@ pkc-js 0.0.132 adds `comment.gallery`, a list of extra media links on a post or 
 
 The preset sets both to `0`: a post or reply may have a `link` but no gallery, like 4chan's one file per post. The count is on top of `link`, because `requirePostLink` and `requirePostLinkIsMedia` only look at `link`, so a board that allows 4 files per post sets `maxPostGalleryItems: 3`. `noImages`, `noVideos`, `noAudio` and their reply versions apply to every gallery item as well.
 
-Raise the limits in the preset before running `5chan board add`, or on an existing board with bitsocial-cli (`bitsocial community edit <address> --features.maxPostGalleryItems 3 --features.maxReplyGalleryItems 3`). bitsocial-cli 0.19.119 or newer (pkc-js 0.0.132) enforces them; 0.19.116 to 0.19.118 stores the fields without checking galleries. The 5chan frontend does not render or publish galleries yet, so until it does, raising the limits only affects other clients.
+Raise the limits in the preset before running `5chan board add`, or on an existing board with bitsocial-cli (`bitsocial community edit <address> --features.maxPostGalleryItems 3 --features.maxReplyGalleryItems 3`). bitsocial-cli enforces them from 0.19.119 (pkc-js 0.0.132), so every version the board manager supports does. The 5chan frontend does not render or publish galleries yet, so until it does, raising the limits only affects other clients.
 
 ### Config Directory Layout
 
-Config and state are stored per-board under `~/.config/5chan/`, managed via `5chan board add/edit/remove` or manual editing:
+Config and state are stored per-board under `~/.config/5chan/`, managed via `5chan board add/edit/remove` or manual editing. Each board has a directory named after the **public key of its community**:
 
 ```
 ~/.config/5chan/
+├── .layout-version                # written by 5chan, see "Upgrading from 0.2.x"
 ├── global.json                    # shared settings (rpcUrl, defaults)
 └── boards/
-    ├── random.bso/
-    │   ├── config.json            # { "address": "random.bso" }
+    ├── 12D3KooWGC8B.../
+    │   ├── config.json            # { "publicKey": "12D3KooWGC8B..." }
     │   ├── state.json             # auto-created (signers, archivedThreads)
     │   └── state.json.lock        # transient lock file
-    ├── tech.bso/
-    │   └── config.json            # { "address": "tech.bso", "bumpLimit": 500 }
-    ├── flash.bso/
-    │   └── config.json            # { "address": "flash.bso", "perPage": 30, "pages": 1 }
-    └── custom.bso/
-        └── config.json            # { "address": "custom.bso", "moderationReasons": { ... } }
+    ├── 12D3KooWAbc1.../
+    │   └── config.json            # { "publicKey": "12D3KooWAbc1...", "bumpLimit": 500 }
+    └── 12D3KooWXyz9.../
+        └── config.json            # { "publicKey": "12D3KooWXyz9...", "moderationReasons": { ... } }
 ```
+
+- **The public key is the board's identity.** It does not change when the board is renamed, so nothing on disk moves when a board gets a name (`random.bso`) or a new one.
+- **The name is not stored.** bitsocial-cli owns it, and 5chan reads it from there whenever it shows or logs a board. `5chan board add/edit/remove` take a name or a public key, and `5chan board list` prints both.
+- **bitsocial-cli must be running** for every `5chan board` command and for `5chan start`. They fail with an error when the RPC node is unreachable.
+- **The community must be hosted by that bitsocial-cli.** A board whose community lives on another node fails to start (`FAILED:` with `is not hosted by the RPC node`), while the other boards run normally. Giving the manager its moderator role and writing the bump limit into the page sort are edits of the community itself, which only its own node can make. `5chan board add` refuses such a community; `5chan board remove <publicKey>` deletes a board that ended up in this state.
+- **`publicKey` must match the directory name.** A directory whose `config.json` names another key, or does not load, is reported (`cannot load board directory ...` in the log, `FAILED:` on start, a warning in `5chan board list`) and skipped. The other boards run normally. `5chan board remove <directory name>` deletes such a directory.
+- 5chan only writes a board's `config.json` from a `5chan board` command. The running daemon never changes it.
 
 **global.json** (optional):
 ```json
@@ -89,14 +95,14 @@ Config and state are stored per-board under `~/.config/5chan/`, managed via `5ch
 }
 ```
 
-**Minimal config:** a single directory `boards/my-board.bso/config.json` containing `{ "address": "my-board.bso" }`
+**Minimal config:** a single directory `boards/<publicKey>/config.json` containing `{ "publicKey": "<publicKey>" }`. `bitsocial community list` shows each community's public key.
 
-All fields except each board's `address` are optional:
+All fields except each board's `publicKey` are optional:
 - `rpcUrl` — falls back to `PKC_RPC_WS_URL` env var, then `ws://localhost:9138`
 - `defaults` — applied to all boards unless overridden per-board
 - Per-board fields (`perPage`, `pages`, `bumpLimit`, `archivePurgeSeconds`, `moderationReasons`) override `defaults`
 - `moderationReasons` — optional object with `archiveCapacity`, `purgeArchived`, `purgeDeleted`, `purgeCapacity` string fields (`purgeCapacity` applies only to boards without an archive). `archiveBumpLimit` and `lockBumpLimit` are deprecated: still accepted so older configs load, but ignored (a warning is logged), since threads at the bump limit are no longer archived or locked. Per-board values override defaults per-field (not the whole object). These reason strings are passed to `createCommentModeration()` so PKC clients can display why a thread was archived or purged.
-- Board directory names must match the address field in `config.json`
+- A board directory is named after the `publicKey` in its `config.json`
 
 
 
@@ -105,8 +111,8 @@ All fields except each board's `address` are optional:
 Docker is the only supported install path. The published image
 (`ghcr.io/bitsocialnet/5chan-board-manager:latest`) is built and tested with the
 bitsocial-cli version the default preset assumes (pinned in the compose files;
-the board manager needs bitsocial-cli **0.19.116 or newer**: its pkc-js 0.0.129 changed
-the shape of the communities list the RPC sends, and older servers no longer connect),
+the board manager needs bitsocial-cli **0.20.0 or newer**: its pkc-js 0.0.165 passes page
+sorts the logger that the preset's `@pkcprotocol/active-page-sort` release uses),
 including the `@bitsocial/spam-blocker-challenge` and `@pkcprotocol/active-page-sort`
 packages that the preset references. Running 5chan
 outside Docker — or against a bitsocial-cli you manage yourself — is possible
@@ -126,15 +132,15 @@ docker compose up -d
 # Install the spam-blocker challenge referenced by the default preset
 # (skip this only if you also remove spam-blocker entries from your preset
 # or always use --skip-apply-defaults):
-docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
+docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 
 # Install the bump-order page sort referenced by the default preset
 # (skip this only if you also remove the settings.pages posts entry from your
 # preset or always use --skip-apply-defaults):
-docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
-# Optional: install this before enabling the wordfilter preset example
-docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+# Optional (bitsocial-cli 0.22.0 or newer): install this before enabling the wordfilter preset example
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 
 # Now add boards via 5chan board add (see Config Directory Layout above)
 ```
@@ -157,13 +163,13 @@ wget -O docker-compose.yml https://raw.githubusercontent.com/bitsocialnet/5chan-
 docker compose up -d
 
 # Install the spam-blocker challenge referenced by the default preset
-docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge
+docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 
 # Install the bump-order page sort referenced by the default preset
-docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+docker compose exec bitsocial bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 
-# Optional: install this before enabling the wordfilter preset example
-docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+# Optional (bitsocial-cli 0.22.0 or newer): install this before enabling the wordfilter preset example
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 
 # Create a community (copy the created address from output)
 docker compose exec bitsocial bitsocial community create \
@@ -179,6 +185,33 @@ docker compose exec 5chan 5chan board list
 # You can load the board now by its address in 5chan or any other web ui
 ```
 
+#### Upgrading to bitsocial-cli 0.22.0
+
+bitsocial-cli 0.22.0 ships pkc-js 0.0.171, which stopped passing
+`challengeSettings` to challenge hooks. Challenge packages installed for an
+older bitsocial-cli read it from there, and they stay in the `bitsocial-data`
+volume when you change the image tag:
+
+- **spam-blocker 0.1.19 or older** gets no options and runs on its defaults.
+  The default preset sets no spam-blocker options, so its boards behave the
+  same; options you set yourself (`countryBlacklist`, `blockVpn`, ...) are
+  silently ignored.
+- **wordfilter 0.3.2 or older** sees no rules, so a board that has it approves
+  every publication without filtering anything. Its settings check also fails,
+  and pkc-js 0.0.171 runs every entry's check on each community edit, so the
+  node refuses every edit of that board, including the manager's own.
+
+Upgrade the challenges together with the image (full stack shown; on a
+standalone node run the `bitsocial` commands directly):
+
+```bash
+# after setting the bitsocial image to 0.22.0 in docker-compose.yml:
+docker compose pull && docker compose up -d
+docker compose exec bitsocial bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
+# only if you installed wordfilter:
+docker compose exec bitsocial bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
+```
+
 #### Standalone (bitsocial-cli already running)
 
 If you **already** have bitsocial-cli running separately (on the host, in another compose stack, etc.), use the standalone compose file which only runs 5chan:
@@ -186,36 +219,47 @@ If you **already** have bitsocial-cli running separately (on the host, in anothe
 ```bash
 cp docker-compose.standalone.example.yml docker-compose.yml
 # Edit PKC_RPC_WS_URL in docker-compose.yml — replace YOUR-AUTH-KEY with
-# your bitsocial-cli auth key (find it with: docker logs <bitsocial-container> 2>&1 | grep "secret auth key")
+# your bitsocial-cli auth key (see below for where to find it)
 docker compose up -d
+```
+
+The auth key is in the `auth-key` file of bitsocial-cli's data directory. bitsocial-cli 0.27.0 and newer no longer print it in their logs:
+
+```bash
+docker exec <bitsocial-container> cat /data/bitsocial/auth-key  # bitsocial-cli in a container
+cat ~/.local/share/bitsocial/auth-key                           # bitsocial-cli on a Linux host
 ```
 
 Set `PKC_RPC_WS_URL` to the address of your existing instance, **including the auth key** as a path segment:
 
-- **bitsocial-cli on the host (no container):** Use `ws://host.docker.internal:9138/YOUR-AUTH-KEY`. The example compose file includes `extra_hosts: ["host.docker.internal:host-gateway"]` so this works on Linux, macOS, and Windows.
+- **bitsocial-cli on the host (no container):** Use `ws://host.docker.internal:9138/YOUR-AUTH-KEY`. The example compose file includes `extra_hosts: ["host.docker.internal:host-gateway"]` so this works on Linux, macOS, and Windows. bitsocial-cli 0.26.0 and newer only accept connections from the host itself by default, so start the daemon with `bitsocial daemon --pkcRpcUrl ws://0.0.0.0:9138`. Other machines that can reach port 9138 can then connect too, if they have the auth key. `ws://` is not encrypted and the key is part of the URL, so block port 9138 from other networks in your firewall, and use an encrypted tunnel (e.g. WireGuard or SSH) when the board manager runs on another machine.
 - **bitsocial-cli in another Docker container/network:** Use the container or service name, e.g. `ws://bitsocial:9138/YOUR-AUTH-KEY`, and make sure both containers share the same Docker network.
 
 **You must install the spam-blocker challenge on your bitsocial-cli instance**, because the default preset (`src/presets/community-defaults.jsonc`) references it and `5chan board add --apply-defaults` will be rejected by the PKC RPC server if the challenge is missing:
 
 ```bash
-bitsocial challenge install @bitsocial/spam-blocker-challenge
+bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 ```
+
+On bitsocial-cli 0.22.0 or newer, older challenge releases break board edits; see [Upgrading to bitsocial-cli 0.22.0](#upgrading-to-bitsocial-cli-0220).
 
 If you do not want this dependency, remove both `@bitsocial/spam-blocker-challenge` entries from your preset (they are marked optional in the file) or use `--skip-apply-defaults`.
 
-**You must also install the bump-order page sort** (bitsocial-cli 0.19.116 or newer, the board manager's minimum). The default preset names it in `settings.pages`, and the RPC server rejects `5chan board add --apply-defaults` with `ERR_RPC_CLIENT_PAGE_SORT_NAME_NOT_AVAILABLE_ON_SERVER` when it is missing:
+**You must also install the bump-order page sort** (bitsocial-cli 0.20.0 or newer, the board manager's minimum). The default preset names it in `settings.pages`, and the RPC server rejects `5chan board add --apply-defaults` with `ERR_RPC_CLIENT_PAGE_SORT_NAME_NOT_AVAILABLE_ON_SERVER` when it is missing:
 
 ```bash
-bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 ```
 
 Without it, remove the `@pkcprotocol/active-page-sort` entry from `settings.pages.posts` in your preset or use `--skip-apply-defaults`. The board then has no bump limit and no sage (see [Feature 2](#feature-2-bump-limit-and-sage)).
 
 The bundled preset also contains a disabled wordfilter example. If you enable
-it, install the challenge on the same bitsocial-cli instance first:
+it, install the challenge on the same bitsocial-cli instance first. Wordfilter
+0.4.0 needs bitsocial-cli 0.22.0 or newer (pkc-js 0.0.171); the rest of the
+board manager still works with 0.20.0:
 
 ```bash
-bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 ```
 
 See [`docker-compose.standalone.example.yml`](docker-compose.standalone.example.yml) for the configuration.
@@ -267,8 +311,8 @@ docker run -d -v /path/to/data:/data 5chan-board-manager
 | Container path | Description |
 |---|---|
 | `/data/5chan/global.json` | Global config (optional — rpcUrl, defaults) |
-| `/data/5chan/boards/<address>/config.json` | Per-board config (created by `5chan board add`) |
-| `/data/5chan/boards/<address>/state.json` | Per-board state (auto-created: signers, archived threads) |
+| `/data/5chan/boards/<publicKey>/config.json` | Per-board config (created by `5chan board add`) |
+| `/data/5chan/boards/<publicKey>/state.json` | Per-board state (auto-created: signers, archived threads) |
 
 ### Board creation and defaults preset
 
@@ -308,8 +352,8 @@ The bundled preset contains a commented example with 4chan's classic filters,
 reply content, comment-edit content, and post titles. To enable it for a new
 board:
 
-1. Install `@bitsocial/wordfilter-challenge@0.3.0` on the bitsocial-cli instance
-   that hosts the community.
+1. Install `@bitsocial/wordfilter-challenge@0.4.0` on the bitsocial-cli instance
+   that hosts the community. It needs bitsocial-cli 0.22.0 or newer.
 2. Run `5chan board add ADDRESS --interactive-apply-defaults`.
 3. Choose **Modify**, uncomment the wordfilter challenge object, review the
    rule, then save the preset.
@@ -337,7 +381,7 @@ editing an existing community's `settings.challenges` array:
 The two contract options must remain in `publicOptions`: publishing clients
 need them to produce text the community will accept. Field paths start with
 the publication type (`comment.content`, `commentEdit.content`,
-`vote.author.displayName`, ...), as required by wordfilter-challenge 0.3.0;
+`vote.author.displayName`, ...), as required by wordfilter-challenge 0.3.0 and newer;
 bare paths such as `content` are rejected when the configuration is saved, and
 clients written against the 0.2.0 bare-path format do not apply prefixed paths,
 so their posts are rejected until they are updated. Rules are literal and
@@ -372,7 +416,7 @@ The bundled preset sets `settings.pages` (configurable page sorts, pkc-js 0.0.10
 - **replies**: `old` (thread view, oldest first, embedded) and `new` (board-view reply preview, fetched on demand). 5chan requests these keys and flattens them client-side, so they are not `oldFlat`/`newFlat`.
 - **Older 5chan clients**: 5chan v0.10.0 and older (desktop and Android builds not yet updated) fetch the posts `new` sort for the catalog's "creation date" option. To keep that option working for them, add `{ "name": "new" }` to `pages.posts` (not preloaded, so it costs no record bytes).
 
-Requires `bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7` on the bitsocial-cli instance (0.19.116 or newer), see [Installation](#installation).
+Requires `bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0` on the bitsocial-cli instance (0.20.0 or newer), see [Installation](#installation).
 
 Notes for operators:
 
@@ -400,27 +444,27 @@ docker compose exec bitsocial bitsocial community edit <board-address> -f /tmp/p
 ## Commands
 
 <!-- commands -->
-* [`5chan board add ADDRESS`](#5chan-board-add-address)
-* [`5chan board edit ADDRESS`](#5chan-board-edit-address)
+* [`5chan board add BOARD`](#5chan-board-add-board)
+* [`5chan board edit BOARD`](#5chan-board-edit-board)
 * [`5chan board list`](#5chan-board-list)
-* [`5chan board remove ADDRESS`](#5chan-board-remove-address)
+* [`5chan board remove BOARD`](#5chan-board-remove-board)
 * [`5chan defaults set`](#5chan-defaults-set)
 * [`5chan help [COMMAND]`](#5chan-help-command)
 * [`5chan logs`](#5chan-logs)
 * [`5chan start`](#5chan-start)
 
-## `5chan board add ADDRESS`
+## `5chan board add BOARD`
 
 Add one or more boards to the config
 
 ```
 USAGE
-  $ 5chan board add ADDRESS... [--rpc-url <value>] [--per-page <value>] [--pages <value>] [--bump-limit
-    <value>] [--archive-purge-seconds <value>] [--apply-defaults] [--skip-apply-defaults] [--interactive-apply-defaults]
+  $ 5chan board add BOARD... [--rpc-url <value>] [--per-page <value>] [--pages <value>] [--bump-limit <value>]
+    [--archive-purge-seconds <value>] [--apply-defaults] [--skip-apply-defaults] [--interactive-apply-defaults]
     [--defaults-preset <value>]
 
 ARGUMENTS
-  ADDRESS...  Board address(es) to add (one or more, space-separated)
+  BOARD...  Name or public key of the board(s) to add (one or more, space-separated)
 
 FLAGS
   --apply-defaults                 Apply preset defaults silently (no prompts)
@@ -430,16 +474,20 @@ FLAGS
   --interactive-apply-defaults     Interactively review and modify preset defaults before applying
   --pages=<value>                  Number of pages
   --per-page=<value>               Posts per page
-  --rpc-url=<value>                [default: ws://localhost:9138, env: PKC_RPC_WS_URL] PKC RPC WebSocket URL (for
-                                   validation)
+  --rpc-url=<value>                PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                                   ws://localhost:9138)
   --skip-apply-defaults            Skip applying preset defaults
 
 DESCRIPTION
   Add one or more boards to the config
 
-  Multiple addresses may be supplied space-separated; the same defaults decision
-  and preset are applied to each. All addresses are validated and checked for
-  conflicts up front, so nothing is written if any address is invalid or already
+  A board is given by its community's name or public key and is stored under the
+  public key, in boards/<publicKey>/. bitsocial-cli must be running: it is asked
+  which community the name belongs to.
+
+  Multiple boards may be supplied space-separated; the same defaults decision
+  and preset are applied to each. All of them are validated and checked for
+  conflicts up front, so nothing is written if any is not hosted or already
   present.
 
   Preset defaults behavior:
@@ -478,19 +526,19 @@ EXAMPLES
   $ 5chan board add my-board.bso --apply-defaults --defaults-preset ./my-preset.json
 ```
 
-_See code: [src/commands/board/add.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.36/src/commands/board/add.ts)_
+_See code: [src/commands/board/add.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.6/src/commands/board/add.ts)_
 
-## `5chan board edit ADDRESS`
+## `5chan board edit BOARD`
 
 Edit 5chan settings for an existing board
 
 ```
 USAGE
-  $ 5chan board edit ADDRESS [-i | --per-page <value> | --pages <value> | --bump-limit <value> |
-    --archive-purge-seconds <value> | --reset <value>]
+  $ 5chan board edit BOARD [--rpc-url <value>] [-i | --per-page <value> | --pages <value> | --bump-limit <value>
+    | --archive-purge-seconds <value> | --reset <value>]
 
 ARGUMENTS
-  ADDRESS  Board address to edit
+  BOARD  Name or public key of the board to edit
 
 FLAGS
   -i, --interactive                    Open the board config in $EDITOR for interactive editing
@@ -500,11 +548,15 @@ FLAGS
       --per-page=<value>               Posts per page
       --reset=<value>                  Comma-separated fields to reset to defaults (per-page, pages, bump-limit,
                                        archive-purge-seconds, moderation-reasons)
+      --rpc-url=<value>                PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                                       ws://localhost:9138)
 
 DESCRIPTION
   Edit 5chan settings for an existing board
 
   This command configures how 5chan manages the board (pagination, bump limits, archiving).
+  The board is given by its community's name or public key. bitsocial-cli must be running:
+  it is asked which community a name belongs to.
   Use --interactive (-i) to open the board config in $EDITOR for direct viewing/editing.
   To edit board settings (title, description, rules, etc.), use a WebUI or bitsocial-cli:
   https://github.com/bitsocialnet/bitsocial-cli#bitsocial-community-edit-address
@@ -525,44 +577,61 @@ EXAMPLES
   $ 5chan board edit random.bso -i
 ```
 
-_See code: [src/commands/board/edit.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.36/src/commands/board/edit.ts)_
+_See code: [src/commands/board/edit.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.6/src/commands/board/edit.ts)_
 
 ## `5chan board list`
 
-List all board addresses
+List the configured boards
 
 ```
 USAGE
-  $ 5chan board list
+  $ 5chan board list [--rpc-url <value>]
+
+FLAGS
+  --rpc-url=<value>  PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                     ws://localhost:9138)
 
 DESCRIPTION
-  List all board addresses
+  List the configured boards
+
+  Prints one board per line: its name, then its public key. The name is read from
+  bitsocial-cli, which must be running; a board without a name shows "-".
 
 EXAMPLES
   $ 5chan board list
 ```
 
-_See code: [src/commands/board/list.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.36/src/commands/board/list.ts)_
+_See code: [src/commands/board/list.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.6/src/commands/board/list.ts)_
 
-## `5chan board remove ADDRESS`
+## `5chan board remove BOARD`
 
 Remove a board from the config
 
 ```
 USAGE
-  $ 5chan board remove ADDRESS
+  $ 5chan board remove BOARD [--rpc-url <value>]
 
 ARGUMENTS
-  ADDRESS  Community address to remove
+  BOARD  Name or public key of the board to remove
+
+FLAGS
+  --rpc-url=<value>  PKC RPC WebSocket URL (default: rpcUrl in global.json, then PKC_RPC_WS_URL, then
+                     ws://localhost:9138)
 
 DESCRIPTION
   Remove a board from the config
+
+  The board is given by its community's name or public key. bitsocial-cli must be
+  running: it is asked which community a name belongs to.
+
+  A board directory that "5chan board list" reports as not loading is removed by
+  its directory name.
 
 EXAMPLES
   $ 5chan board remove random.bso
 ```
 
-_See code: [src/commands/board/remove.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.36/src/commands/board/remove.ts)_
+_See code: [src/commands/board/remove.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.6/src/commands/board/remove.ts)_
 
 ## `5chan defaults set`
 
@@ -602,7 +671,7 @@ EXAMPLES
   $ 5chan defaults set -i
 ```
 
-_See code: [src/commands/defaults/set.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.36/src/commands/defaults/set.ts)_
+_See code: [src/commands/defaults/set.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.6/src/commands/defaults/set.ts)_
 
 ## `5chan help [COMMAND]`
 
@@ -668,7 +737,7 @@ EXAMPLES
   $ 5chan logs --stdout -f
 ```
 
-_See code: [src/commands/logs.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.36/src/commands/logs.ts)_
+_See code: [src/commands/logs.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.6/src/commands/logs.ts)_
 
 ## `5chan start`
 
@@ -706,14 +775,14 @@ EXAMPLES
   $ 5chan start --log-path /var/log/5chan
 ```
 
-_See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.2.36/src/commands/start.ts)_
+_See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-manager/blob/v0.3.6/src/commands/start.ts)_
 <!-- commandsstop -->
 
 ## Config Hot-Reload
 
 `5chan start` watches the config directory (`boards/` and `global.json`) using chokidar with a 200ms debounce, plus a periodic reconcile (every 2s) that guarantees changes are picked up even if the OS watcher drops events (e.g. inotify queue overflow). Changes that arrive while a reload is already running are queued and applied right after it. When any config file changes:
 
-1. Loads and validates the new config
+1. Loads and validates the new config. A board directory that does not load is logged once and skipped; a board already running keeps running on the config it started with until its file is fixed
 2. Diffs old vs new boards
 3. Stops board managers for removed boards
 4. Restarts board managers for boards with changed config
@@ -722,7 +791,7 @@ _See code: [src/commands/start.ts](https://github.com/bitsocialnet/5chan-board-m
 
 This means you can add, edit, or remove boards while the board manager is running — either by editing config files directly or by running `5chan board add/edit/remove` in another terminal. When global config changes (rpcUrl, defaults), all running boards are restarted.
 
-A board whose manager fails to start, for example a remote board whose owner has not yet made the board manager's signer a moderator, is retried by the reconcile loop without a config change: 30 seconds after the failure, then with the delay doubling up to 10 minutes while it keeps failing. A change to that board's config retries it right away. This needs the daemon to be running: if every configured board fails to start when `5chan start` starts, it exits with an error (`All N board(s) failed to start`) and is retried only by the process restart policy.
+A board whose manager fails to start, for example a board that has not yet been imported on the RPC node, is retried by the reconcile loop without a config change: 30 seconds after the failure, then with the delay doubling up to 10 minutes while it keeps failing. A change to that board's config retries it right away. This needs the daemon to be running: if every configured board fails to start when `5chan start` starts, it exits with an error (`All N board(s) failed to start`) and is retried only by the process restart policy.
 
 ## File Locking
 
@@ -733,7 +802,7 @@ Each board manager acquires a PID-based lock file (`{statePath}.lock`) to preven
 3. If alive — throws `Another board manager (PID N) is already running`
 4. If stale — removes the old lock and retries
 
-The lock is released when the board manager stops.
+The lock is released after RPC cleanup and the final state save. Shutdown waits for a retry or reload already in progress so it can also stop any manager started by that pass.
 
 ## Purge Sweep
 
@@ -755,32 +824,54 @@ The board manager detects comments and replies that were deleted by their author
 
 On startup for each board (using the internally-created PKC instance):
 
-1. Check state JSON for a signer private key for this board address
+1. Check state JSON for a signer private key for this board's public key
 2. If none exists, create one via `pkc.createSigner()` and save to state JSON
 3. Check board roles via `community.roles` for the signer's address
 4. If not a mod, auto-add via `community.edit()` (works because we run on `LocalCommunity` or `RpcLocalCommunity` — we own the board)
 
 Logged via `pkc-logger` when creating signer or adding mod role.
 
-## Address Change Handling
+## Board Renames
 
-When bitsocial-cli changes a board's address (e.g., from a hash like `12D3KooW...` to a named address like `random.bso`), the board manager detects the change automatically via the pkc-js `update` event and migrates all associated files:
+A board is stored under its community's public key, so renaming it in bitsocial-cli (from a key like `12D3KooW...` to `random.bso`, or from one name to another) changes nothing in the config directory:
 
-1. Signer key is moved to the new address in the state file
-2. Board directory is renamed from `boards/{oldAddress}/` to `boards/{newAddress}/` (with updated `address` field in `config.json`)
-3. Lock file is re-acquired for the new address
-4. Internal maps are updated so moderation continues uninterrupted
+- The directory, `config.json`, `state.json`, the lock and the mod signer stay where they are. No restart is needed.
+- The running board manager loads the community again by its public key, because pkc-js stops delivering updates to a community loaded under its previous name, and keeps moderating. It logs each step:
 
-The mod signer carries over to the new address — no need to re-assign the moderator role. If the migration fails (e.g., lock conflict on the new address), the board manager logs the error and continues operating under the old address.
+  ```
+  community <publicKey> is now addressed as <new name> (was <old name>)
+  loading community <publicKey> again as <new name>: the one loaded before the rename receives no more updates
+  community <publicKey> loaded again as <new name>, moderation continues
+  ```
+
+  If that fails it logs `failed to follow the rename of <publicKey> to <new name>, it is not moderated until this works, trying again in 30s: <error>`, and tries again every 30 seconds until the community loads.
+- Moderations are addressed to the community's public key, not to its name.
+- Renaming a community hides the comments signed with its previous name (this is pkc-js behaviour), so its pages start again from the threads posted after the rename.
+
+A community's public key cannot be changed. To move a board to another community, `5chan board remove` it and `5chan board add` the other one: the new community gets its own mod signer.
+
+## Upgrading from 0.2.x
+
+Before 0.3.0 a board lived in `boards/<address>/` and its `config.json` held `"address"`, where the address was the board's name when it had one. The first `5chan start` (or `5chan board` command) after upgrading converts the config directory, once:
+
+1. It asks bitsocial-cli for the public key of each board's community.
+2. It moves the signer in `state.json` from the address to the public key, rewrites `config.json` to hold `publicKey` instead of `address`, and renames the directory to the public key. Archived-thread state and the mod signer are kept.
+3. It writes `.layout-version` in the config directory, and logs `Moved board <address> to boards/<publicKey>/` for each board it renamed.
+
+- **bitsocial-cli must be reachable.** If it is not, or a board's community cannot be found, nothing is changed and the command exits with an error; the next start tries again. In Docker the restart policy does that for you.
+- **One process converts at a time.** A `5chan` command run while another is converting exits with `Another 5chan process is moving the config directory`; run it again once the first is done.
+- **A `state.json` that does not parse is left as it is.** The board is still moved; it then starts with a new moderator signer, as it would have before the upgrade.
+- **It runs once.** With `.layout-version` present, a `config.json` that still holds `address` is reported as an error and is not converted.
+- **It is one-way.** A 0.2.x version does not find the boards of a converted directory, so back up the config directory first if you may need to downgrade.
 
 ## State Persistence
 
-State is stored as `state.json` inside each board's directory (`boards/{address}/state.json`), alongside the board's `config.json`.
+State is stored as `state.json` inside each board's directory (`boards/{publicKey}/state.json`), alongside the board's `config.json`.
 
 ```json
 {
   "signers": {
-    "<boardAddress>": { "privateKey": "..." }
+    "<boardPublicKey>": { "privateKey": "..." }
   },
   "archivedThreads": {
     "<commentCid>": { "archivedTimestamp": 1234567890 }
@@ -788,7 +879,7 @@ State is stored as `state.json` inside each board's directory (`boards/{address}
 }
 ```
 
-- **`signers`**: maps board address → mod signer private key (auto-created if missing)
+- **`signers`**: maps the board's public key → mod signer private key (auto-created if missing)
 - **`archivedThreads`**: maps comment CID → archive metadata (entries removed on purge)
 - **`holdArchivingUntilUpdatedAt`** (optional): set while capacity archiving waits for the board to publish pages sorted with a bump limit the board manager just wrote, or with post sorts `5chan board add --apply-defaults` just changed; removed once the board publishes a record with a later `updatedAt`
 - State writes use atomic temp-then-rename to prevent corruption
@@ -815,6 +906,32 @@ Uses `pkc-logger` (same logger as the pkc-js ecosystem). Key events logged:
 - Config hot-reload events
 - Mod role auto-added
 - Errors
+
+**Tags.** A line about a board or a comment carries identifiers as tags, printed in brackets after the namespace:
+
+```
+bitsocial:5chan-board-manager:archiver [publicKey=12D3KooW..., name=random.bso, cid=Qm...] archiving thread Qm... (...)
+bitsocial:5chan-board-manager [publicKey=12D3KooW..., name=random.bso] stopping board manager for changed board 12D3KooW...
+```
+
+| Tag | On | Value |
+| --- | --- | --- |
+| `publicKey` | Every line about a board, from the board manager and from the supervisor that starts and stops it | The public key of the board's community |
+| `name` | The same lines, once bitsocial-cli has been reached | The community's name. Left out for a community without one. It follows a rename |
+| `cid` | Lines about a comment (archive, purge, and their failures) | The comment's CID |
+| `parentCid` | Lines about a reply | The CID of the comment it replies to |
+
+These are the keys pkc-js and bitsocial-cli use for their own lines, so one search finds a board or a comment in both logs:
+
+```bash
+5chan logs | grep -F "publicKey=$KEY"      # everything about one board, including why it stopped or failed to start
+5chan logs | grep -F "name=random.bso"     # the same by name, for lines logged after the RPC connection
+5chan logs | grep -F "cid=$CID"            # one comment; does not match parentCid=
+5chan logs | grep -F "parentCid=$CID"      # the replies of one comment
+```
+
+- A line logged before the RPC connection, such as a start failure while bitsocial-cli is down, has `publicKey` but no `name`.
+- Lines that are not about one board (`config reloaded: ...`) have no tags.
 
 **Daemon log file.** When `5chan start` runs, stdout and stderr are captured to a
 rotated log file under `$XDG_STATE_HOME/5chan/log/` (inside Docker: `/data/5chan/log/`).
@@ -945,7 +1062,9 @@ To point the suite at an externally-running RPC instead (e.g. a long-lived docke
 PKC_RPC_WS_URL=ws://localhost:9138/YOUR-AUTH-KEY npm run test:e2e
 ```
 
-The in-process RPC server registers `@pkcprotocol/active-page-sort` (a devDependency) for the bump-limit tests; an external RPC server needs it installed (`bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7`).
+The in-process RPC server registers `@pkcprotocol/active-page-sort` (a devDependency) for the bump-limit tests; an external RPC server needs it installed (`bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0`).
+
+The in-process RPC server also has a test name resolver, so a test can give a community a `.bso` name. The named-board test is skipped against an external RPC server, which has no such resolver.
 
 ## Differences from 4chan
 

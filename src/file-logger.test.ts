@@ -154,7 +154,7 @@ describe('pipeDebugLogsToLogFile (subprocess)', () => {
       import { pipeDebugLogsToLogFile } from 'file://__FILE_LOGGER__'
       import Logger from '@pkcprotocol/pkc-logger'
       const { logFile } = await pipeDebugLogsToLogFile('__LOG_PATH__')
-      const log = Logger('5chan:test')
+      const log = Logger({ namespace: '5chan:test' })
       log('marker-pkc-event-xyz')
       // Give the debug line a tick to flush
       await new Promise((r) => setTimeout(r, 50))

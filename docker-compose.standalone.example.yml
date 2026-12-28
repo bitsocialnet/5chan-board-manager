@@ -9,19 +9,20 @@
 # IMPORTANT: the default preset (src/presets/community-defaults.jsonc) references
 # @bitsocial/spam-blocker-challenge. If you plan to use `5chan board add
 # --apply-defaults`, install the challenge on your bitsocial-cli instance first:
-#   bitsocial challenge install @bitsocial/spam-blocker-challenge
+#   bitsocial challenge install @bitsocial/spam-blocker-challenge@0.1.20
 # Otherwise remove both spam-blocker entries from your preset (they are marked
 # optional in the file) or pass --skip-apply-defaults.
 #
 # The preset also names the bump-order page sort in settings.pages. Install it on
-# the bitsocial-cli instance (0.19.116 or newer, the board manager's minimum) as well:
-#   bitsocial page-sort install @pkcprotocol/active-page-sort@0.0.7
+# the bitsocial-cli instance (0.20.0 or newer, the board manager's minimum) as well:
+#   bitsocial page-sort install @pkcprotocol/active-page-sort@0.1.0
 # Otherwise remove its settings.pages.posts entry from your preset (the board then
 # has no bump limit and no sage) or pass --skip-apply-defaults.
 #
 # The preset also contains a disabled wordfilter example. Before enabling it,
-# install the challenge on the external bitsocial-cli instance:
-#   bitsocial challenge install @bitsocial/wordfilter-challenge@0.3.0
+# install the challenge on the external bitsocial-cli instance (wordfilter 0.4.0
+# needs bitsocial-cli 0.22.0 or newer):
+#   bitsocial challenge install @bitsocial/wordfilter-challenge@0.4.0
 #
 # View logs:
 #   docker compose logs -f 5chan
@@ -36,8 +37,12 @@ services:
     volumes:
       - 5chan-data:/data
     environment:
-      # Append your bitsocial-cli auth key to the URL.
-      # Find it with: docker logs <bitsocial-container> 2>&1 | grep "secret auth key"
+      # Append your bitsocial-cli auth key to the URL. It is in the auth-key file of its data directory:
+      #   in a container:  docker exec <bitsocial-container> cat /data/bitsocial/auth-key
+      #   on a Linux host: cat ~/.local/share/bitsocial/auth-key
+      # bitsocial-cli 0.26.0 or newer on the host (no container) only accepts connections from the host
+      # itself by default. Start it with: bitsocial daemon --pkcRpcUrl ws://0.0.0.0:9138
+      # and block port 9138 from other networks: ws:// sends the auth key unencrypted.
       - PKC_RPC_WS_URL=ws://host.docker.internal:9138/YOUR-AUTH-KEY
       # Daemon debug logging — flows into `5chan logs`. Set to "" to silence.
       - DEBUG=bitsocial:5chan-board-manager*

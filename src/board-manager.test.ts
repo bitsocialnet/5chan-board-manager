@@ -1,14 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, renameSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, renameSync, readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir, hostname } from 'node:os'
 import { createRequire } from 'node:module'
 import { EventEmitter } from 'node:events'
+import { formatWithOptions } from 'node:util'
 import lockfile from '@pkcprotocol/proper-lock-file'
-import Logger from '@pkcprotocol/pkc-logger'
+import Logger, { type LogEntry } from '@pkcprotocol/pkc-logger'
 import { loadState, saveState } from './state.js'
 import { loadConfig } from './config-manager.js'
-import type { BoardManagerState, PKCInstance, Page, ThreadComment } from './types.js'
+import type { BoardManagerState, PKCInstance, Page, ThreadComment, BoardManagerOptions } from './types.js'
 import { startBoardManager, resolvePurgeSweepIntervalMs } from './board-manager.js'
 
 interface DebugModule {
@@ -36,13 +37,13 @@ function mockThread(cid: string, overrides: Record<string, unknown> = {}): Threa
 interface MockModerationRecord {
   commentCid: string
   commentModeration: { archived?: boolean; purged?: boolean; locked?: boolean; reason?: string }
-  communityAddress: string
+  communityPublicKey: string
   signer: { address: string; privateKey: string; type: 'ed25519' }
 }
 
 // Helper to create a mock PKC instance (RPC-only, no dataPath)
 /** A community hosted by the RPC node, as pkc-js >= 0.0.129 lists it (pkcprotocol/pkc-js#460). */
-function hostedEntry(name: string, publicKey = `${name}-key`): PKCInstance['communities'][number] {
+function hostedEntry(name: string, publicKey = name): PKCInstance['communities'][number] {
   return { name, publicKey, address: name, started: true }
 }
 
@@ -52,10 +53,19 @@ function createMockPKC(publishDelayMs = 0) {
   /** Recorded when publish() is entered, before any delay — i.e. work in flight. */
   const publishStarts: MockModerationRecord[] = []
 
+  const communitiesChangeListeners = new Set<() => void>()
+
   const instance = {
+    on: vi.fn().mockImplementation((event: string, listener: () => void) => {
+      if (event === 'communitieschange') communitiesChangeListeners.add(listener)
+    }),
+    removeListener: vi.fn().mockImplementation((event: string, listener: () => void) => {
+      if (event === 'communitieschange') communitiesChangeListeners.delete(listener)
+    }),
     createSigner: vi.fn().mockResolvedValue({ ...mockSigner }),
     getCommunity: vi.fn(),
-    communities: [] as PKCInstance['communities'],
+    // The node hosts every board these tests start, unless a test says otherwise
+    communities: ['board.bso', 'board1.bso', 'board2.bso'].map((name) => hostedEntry(name)),
     // An emitter, like a pkc-js publication, so tests can deliver the board's challengeverification
     createCommentModeration: vi.fn().mockImplementation((opts: MockModerationRecord) => Object.assign(new EventEmitter(), {
       ...opts,
@@ -78,6 +88,12 @@ function createMockPKC(publishDelayMs = 0) {
     mockSigner,
     publishedModerations,
     publishStarts,
+    /** What the RPC node does when a community is created, deleted, renamed, started or stopped. */
+    setHostedCommunities(communities: PKCInstance['communities']): void {
+      instance.communities = communities
+      for (const listener of [...communitiesChangeListeners]) listener()
+    },
+    communitiesChangeListenerCount: () => communitiesChangeListeners.size,
   }
 }
 
@@ -145,7 +161,7 @@ describe('board manager logic', () => {
     vi.mocked(connectToPkcRpc).mockRejectedValueOnce(error)
     const onRpcDisconnect = vi.fn()
     await expect(startBoardManager({
-      boardDir, communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', onRpcDisconnect,
+      boardDir, communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', onRpcDisconnect,
     })).rejects.toBe(error)
     expect(onRpcDisconnect).toHaveBeenCalledOnce()
     expect(existsSync(join(boardDir, 'state.json.lock'))).toBe(false)
@@ -155,7 +171,7 @@ describe('board manager logic', () => {
     const { instance } = createMockPKC()
     vi.mocked(instance.getCommunity).mockRejectedValueOnce(new Error('community unavailable'))
     await expect(startBoardManager({
-      boardDir, communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138',
+      boardDir, communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138',
     })).rejects.toThrow('community unavailable')
     expect(instance.destroy).toHaveBeenCalledOnce()
     expect(existsSync(join(boardDir, 'state.json.lock'))).toBe(false)
@@ -169,7 +185,7 @@ describe('board manager logic', () => {
     vi.mocked(watchRpcDisconnect).mockReturnValueOnce(unwatch)
     const onRpcDisconnect = vi.fn()
     const manager = await startBoardManager({
-      boardDir, communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', onRpcDisconnect,
+      boardDir, communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', onRpcDisconnect,
     })
     try {
       expect(watchRpcDisconnect).toHaveBeenLastCalledWith(instance, onRpcDisconnect)
@@ -194,7 +210,7 @@ describe('board manager logic', () => {
     })
     const onRpcDisconnect = vi.fn()
     const manager = await startBoardManager({
-      boardDir, communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138',
+      boardDir, communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138',
       perPage: 1, pages: 1, onRpcDisconnect,
     })
     await vi.waitFor(() => expect(publishStarts).toHaveLength(1))
@@ -216,7 +232,7 @@ describe('board manager logic', () => {
     vi.mocked(instance.destroy).mockImplementationOnce(() => new Promise<void>(() => {}))
     const onRpcDisconnect = vi.fn()
     const manager = await startBoardManager({
-      boardDir, communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', onRpcDisconnect,
+      boardDir, communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', onRpcDisconnect,
     })
     vi.useFakeTimers()
     try {
@@ -432,7 +448,7 @@ describe('board manager logic', () => {
       seedArchivedThread(0)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         archivePurgeSeconds: 1,
@@ -462,7 +478,7 @@ describe('board manager logic', () => {
       const statePath = join(boardDir, 'state.json')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         archivePurgeSeconds: 1,
@@ -489,13 +505,35 @@ describe('board manager logic', () => {
       expect(loadState(statePath).archivedThreads['QmArchived']).toBeUndefined()
     })
 
+    it('persists a purge rejection delivered during RPC teardown before unlocking', async () => {
+      const { instance, publishedModerations, mockSub } = createQuietBoard()
+      seedArchivedThread(60)
+      const statePath = join(boardDir, 'state.json')
+      const manager = await startBoardManager({
+        communityPublicKey: 'board.bso', boardDir, pkcRpcUrl: 'ws://localhost:9138',
+        archivePurgeSeconds: 1, purgeSweepIntervalMs: 0,
+      })
+      await vi.waitFor(() => expect(publishedModerations).toHaveLength(1))
+      expect(loadState(statePath).archivedThreads['QmArchived']).toBeUndefined()
+      let heldWhileStopping = false
+      mockSub.stop.mockImplementationOnce(async () => {
+        heldWhileStopping = existsSync(statePath + '.lock')
+        rejectModeration(instance, 0, 'not a moderator')
+      })
+      await manager.stop()
+      expect(loadState(statePath).archivedThreads['QmArchived']).toBeDefined()
+      expect(heldWhileStopping).toBe(true)
+      expect(existsSync(statePath + '.lock')).toBe(false)
+      expect(instance.destroy).toHaveBeenCalledOnce()
+    })
+
     it('stops tracking a thread whose purge the board rejected because it was already purged', async () => {
       const { instance, publishedModerations, mockSub } = createQuietBoard()
       seedArchivedThread(60) // expired, so the startup update purges it
       const statePath = join(boardDir, 'state.json')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         archivePurgeSeconds: 1,
@@ -534,7 +572,7 @@ describe('board manager logic', () => {
       seedArchivedThread(60)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         archivePurgeSeconds: 1,
@@ -553,7 +591,7 @@ describe('board manager logic', () => {
       seedArchivedThread(0)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         archivePurgeSeconds: 3_600,
@@ -576,7 +614,7 @@ describe('board manager logic', () => {
       seedArchivedThread(0)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         archivePurgeSeconds: 1,
@@ -604,7 +642,7 @@ describe('board manager logic', () => {
       seedArchivedThread(60) // expired, so the startup update begins purging it
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         archivePurgeSeconds: 1,
@@ -756,13 +794,13 @@ describe('board manager logic', () => {
       const mod = await instance.createCommentModeration({
         commentCid: 'QmTest',
         commentModeration: { archived: true },
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         signer: { address: 'addr', privateKey: 'pk', type: 'ed25519' },
       })
       expect(instance.createCommentModeration).toHaveBeenCalledWith({
         commentCid: 'QmTest',
         commentModeration: { archived: true },
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         signer: { address: 'addr', privateKey: 'pk', type: 'ed25519' },
       })
       expect(mod.publish).toBeDefined()
@@ -773,7 +811,7 @@ describe('board manager logic', () => {
       const mod = await instance.createCommentModeration({
         commentCid: 'QmTest',
         commentModeration: { purged: true },
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         signer: { address: 'addr', privateKey: 'pk', type: 'ed25519' },
       })
       expect(mod.commentModeration.purged).toBe(true)
@@ -784,7 +822,7 @@ describe('board manager logic', () => {
       const mod = await instance.createCommentModeration({
         commentCid: 'QmTest',
         commentModeration: { archived: true },
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         signer: { address: 'addr', privateKey: 'pk', type: 'ed25519' },
       })
       await mod.publish()
@@ -803,7 +841,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -831,7 +869,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 2,
@@ -867,7 +905,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 1,
@@ -908,7 +946,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 1,
@@ -954,7 +992,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 1,
@@ -974,32 +1012,26 @@ describe('board manager logic', () => {
       await boardManager.stop()
     })
 
-    it('throws for remote community when signer has no mod role', async () => {
+    it('refuses to start a board on a community the node does not host', async () => {
       const { instance } = createMockPKC()
-      // communities is empty → board.bso is remote
-      instance.communities = []
-
-      const mockSub = createMockCommunity({
-        pageCids: {},
-        pages: {},
-      })
-      // Signer has no role
-      ;(mockSub as unknown as { roles: Record<string, unknown> }).roles = {}
-      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+      instance.communities = [hostedEntry('other.bso')]
 
       await expect(startBoardManager({
-        communityAddress: 'board.bso',
-        pkcRpcUrl: 'ws://localhost:9138',
+        communityPublicKey: 'board.bso',
+        pkcRpcUrl: 'ws://localhost:9138/secret-auth-key',
         boardDir: boardDir,
       })).rejects.toThrow(
-        'Signer mock-address-123 does not have a moderator role on remote community board.bso. Ask the community owner to add this address as a moderator.'
+        // Without the RPC URL: its path can hold the auth key
+        'Community board.bso is not hosted by the RPC node. The board manager only manages communities of the node it connects to: create or import the community there, or remove the board with "5chan board remove board.bso".'
       )
+
+      expect(instance.getCommunity).not.toHaveBeenCalled()
+      expect(instance.destroy).toHaveBeenCalledOnce()
+      expect(existsSync(join(boardDir, 'state.json.lock'))).toBe(false)
     })
 
-    it('starts successfully for remote community when signer has mod role', async () => {
+    it('leaves the roles alone when the signer already has a mod role', async () => {
       const { instance } = createMockPKC()
-      // communities is empty → board.bso is remote
-      instance.communities = []
 
       const mockSub = createMockCommunity({
         pageCids: {},
@@ -1010,7 +1042,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })
@@ -1020,10 +1052,8 @@ describe('board manager logic', () => {
       await boardManager.stop()
     })
 
-    it('auto-grants mod role for local community without mod role', async () => {
+    it('grants its signer the mod role when it has none', async () => {
       const { instance } = createMockPKC()
-      // communities includes board.bso → it's local
-      instance.communities = [hostedEntry('board.bso')]
 
       const mockSub = createMockCommunity({
         pageCids: {},
@@ -1034,7 +1064,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })
@@ -1065,7 +1095,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 2, bumpLimit: 300,
+        communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 2, bumpLimit: 300,
       })
 
       await vi.waitFor(() => {
@@ -1090,7 +1120,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1,
+        communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1,
       })
 
       await vi.waitFor(() => {
@@ -1114,7 +1144,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1,
+        communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1,
       })
 
       await vi.waitFor(() => {
@@ -1135,7 +1165,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1, bumpLimit: 300,
+        communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1, bumpLimit: 300,
       })
 
       await vi.waitFor(() => {
@@ -1173,7 +1203,7 @@ describe('board manager logic', () => {
       )
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
       const boardManagerPromise = startBoardManager({
-        communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1, bumpLimit,
+        communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1, bumpLimit,
       })
       return { mockSub, boardManagerPromise }
     }
@@ -1387,23 +1417,6 @@ describe('board manager logic', () => {
       })
       await boardManager.stop()
     })
-
-    it('never edits a remote board', async () => {
-      const { instance, publishedModerations } = createMockPKC()
-      const { mockSub, boardManagerPromise } = startLocalBoard(instance, undefined, 500)
-      instance.communities = []
-      Object.assign(mockSub, {
-        pageSorts: { posts: { active: { name: '@pkcprotocol/active-page-sort', publicOptions: { bumpLimit: '300' } } } },
-      })
-      const boardManager = await boardManagerPromise
-
-      await vi.waitFor(() => {
-        expect(publishedModerations).toHaveLength(1)
-      })
-      await boardManager.stop()
-
-      expect(mockSub.edit).not.toHaveBeenCalled()
-    })
   })
 
   describe('update serialization', () => {
@@ -1430,7 +1443,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -1485,7 +1498,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -1524,7 +1537,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       await expect(startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })).rejects.toThrow(/lock.*board\.bso/i)
@@ -1544,7 +1557,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })
@@ -1559,7 +1572,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })
@@ -1580,7 +1593,7 @@ describe('board manager logic', () => {
       const lockPath = join(boardDir, 'state.json.lock')
 
       const boardManager1 = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })
@@ -1594,7 +1607,7 @@ describe('board manager logic', () => {
       vi.mocked(instance2.getCommunity).mockResolvedValue(mockSub2 as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager2 = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })
@@ -1617,7 +1630,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
       })
@@ -1634,10 +1647,10 @@ describe('board manager logic', () => {
       const { instance } = createMockPKC()
       const mockSub = createMockCommunity({ pageCids: {}, pages: {} })
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
-      writeFileSync(join(boardDir, 'config.json'), JSON.stringify({ address: 'board.bso' }))
+      writeFileSync(join(boardDir, 'config.json'), JSON.stringify({ publicKey: 'board.bso' }))
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
       })
@@ -1661,7 +1674,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         perPage: 1,
@@ -1689,7 +1702,7 @@ describe('board manager logic', () => {
       const statePath = join(boardDir, 'state.json')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         onRpcDisconnect,
@@ -1719,7 +1732,7 @@ describe('board manager logic', () => {
       const statePath = join(boardDir, 'state.json')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         perPage: 1,
@@ -1767,7 +1780,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         perPage: 1,
@@ -1803,7 +1816,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -1817,7 +1830,7 @@ describe('board manager logic', () => {
 
       const purges = publishedModerations.filter((m) => m.commentModeration.purged === true)
       expect(purges[0].commentCid).toBe('QmDeleted')
-      expect(purges[0].communityAddress).toBe('board.bso')
+      expect(purges[0].communityPublicKey).toBe('board.bso')
       expect(purges[0].signer).toBeDefined()
       expect(purges[0].commentModeration).toEqual({ purged: true, reason: '5chan board manager: content purged — author-deleted' })
 
@@ -1826,7 +1839,7 @@ describe('board manager logic', () => {
         expect.objectContaining({
           commentCid: 'QmDeleted',
           commentModeration: { purged: true, reason: '5chan board manager: content purged — author-deleted' },
-          communityAddress: 'board.bso',
+          communityPublicKey: 'board.bso',
         })
       )
       await boardManager.stop()
@@ -1863,7 +1876,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -1877,7 +1890,7 @@ describe('board manager logic', () => {
 
       const purges = publishedModerations.filter((m) => m.commentModeration.purged === true)
       expect(purges[0].commentCid).toBe('QmReply2')
-      expect(purges[0].communityAddress).toBe('board.bso')
+      expect(purges[0].communityPublicKey).toBe('board.bso')
       expect(purges[0].signer).toBeDefined()
       expect(purges[0].commentModeration).toEqual({ purged: true, reason: '5chan board manager: content purged — author-deleted' })
       await boardManager.stop()
@@ -1908,7 +1921,7 @@ describe('board manager logic', () => {
       })
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -1940,7 +1953,7 @@ describe('board manager logic', () => {
       })
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         purgeSweepIntervalMs: 0,
@@ -1976,7 +1989,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -2012,7 +2025,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 2,
@@ -2045,7 +2058,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 1,
@@ -2074,7 +2087,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 1,
@@ -2118,7 +2131,7 @@ describe('board manager logic', () => {
       })
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -2157,7 +2170,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: boardDir,
         perPage: 15,
@@ -2189,7 +2202,7 @@ describe('board manager logic', () => {
       const mockSub = withNoArchive(createMockCommunity({ pageCids: { active: 'QmPage1' }, pages: {}, getPage }))
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         ...options,
@@ -2360,7 +2373,7 @@ describe('board manager logic', () => {
       const mockSub = createMockCommunity({ pageCids: { active: 'QmPage1' }, pages: {}, getPage }) as ReturnType<typeof createMockCommunity> & { features?: { noArchive?: boolean } }
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
-      const boardManager = await startBoardManager({ communityAddress: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1 })
+      const boardManager = await startBoardManager({ communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1 })
       await vi.waitFor(() => {
         expect(publishedModerations).toHaveLength(1)
       })
@@ -2393,7 +2406,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         perPage: 1,
@@ -2410,209 +2423,257 @@ describe('board manager logic', () => {
     })
   })
 
-  describe('address change', () => {
-    it('detects address change and migrates state/lock files', async () => {
-      const hashBoardDir = join(dir, 'boards', '12D3KooWHash123')
-      mkdirSync(hashBoardDir, { recursive: true })
+  describe('community rename', () => {
+    // A board is stored under its community's public key, so a rename (a board that gets a name
+    // through bitsocial-cli) must leave its directory, its state and its lock where they are.
+    const KEY = '12D3KooWHash123'
+    const unnamed = { publicKey: KEY, address: KEY, started: true }
+    const named = (name: string) => ({ name, publicKey: KEY, address: name, started: true })
 
-      const { instance } = createMockPKC()
-      const mockSub = createMockCommunity({
-        pageCids: {},
-        pages: {},
-      }, '12D3KooWHash123')
-      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
-
-      const boardManager = await startBoardManager({
-        communityAddress: '12D3KooWHash123',
-        pkcRpcUrl: 'ws://localhost:9138',
-        boardDir: hashBoardDir,
-        onAddressChange: (oldAddr: string, newAddr: string) => {
-          renameSync(join(dir, 'boards', oldAddr), join(dir, 'boards', newAddr))
-        },
-      })
-
-      // Verify old state/lock files exist
-      expect(existsSync(join(hashBoardDir, 'state.json'))).toBe(true)
-      expect(existsSync(join(hashBoardDir, 'state.json.lock'))).toBe(true)
-
-      // Simulate address change
-      mockSub.address = 'random.bso'
-      mockSub._triggerUpdate()
-
-      // Wait for migration to complete
-      await vi.waitFor(() => {
-        expect(existsSync(join(dir, 'boards', 'random.bso', 'state.json'))).toBe(true)
-      })
-
-      // Old directory should no longer exist (directory was renamed)
-      expect(existsSync(join(dir, 'boards', '12D3KooWHash123'))).toBe(false)
-
-      // New lock should exist
-      expect(existsSync(join(dir, 'boards', 'random.bso', 'state.json.lock'))).toBe(true)
-
-      // Verify signer was migrated
-      const newState = loadState(join(dir, 'boards', 'random.bso', 'state.json'))
-      expect(newState.signers['random.bso']).toBeDefined()
-      expect(newState.signers['12D3KooWHash123']).toBeUndefined()
-
-      await boardManager.stop()
-    })
-
-    it('calls onAddressChange callback with correct args', async () => {
-      const hashBoardDir = join(dir, 'boards', '12D3KooWHash456')
-      mkdirSync(hashBoardDir, { recursive: true })
-
-      const { instance } = createMockPKC()
-      const mockSub = createMockCommunity({
-        pageCids: {},
-        pages: {},
-      }, '12D3KooWHash456')
-      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
-
-      const onAddressChange = vi.fn().mockImplementation((oldAddr: string, newAddr: string) => {
-        renameSync(join(dir, 'boards', oldAddr), join(dir, 'boards', newAddr))
-      })
-      const boardManager = await startBoardManager({
-        communityAddress: '12D3KooWHash456',
-        pkcRpcUrl: 'ws://localhost:9138',
-        boardDir: hashBoardDir,
-        onAddressChange,
-      })
-
-      // Simulate address change
-      mockSub.address = 'named.bso'
-      mockSub._triggerUpdate()
-
-      await vi.waitFor(() => {
-        expect(onAddressChange).toHaveBeenCalledOnce()
-      })
-
-      expect(onAddressChange).toHaveBeenCalledWith('12D3KooWHash456', 'named.bso')
-
-      await boardManager.stop()
-    })
-
-    it('subsequent moderation uses new address after migration', async () => {
-      const oldBoardDir = join(dir, 'boards', '12D3KooWOld')
-      mkdirSync(oldBoardDir, { recursive: true })
-
-      const { instance, publishedModerations } = createMockPKC()
-      const threads = Array.from({ length: 5 }, (_, i) => mockThread(`QmAddr${i}`))
-      const getPage = vi.fn().mockResolvedValue({
-        comments: threads,
-        nextCid: undefined,
-      } as Page)
-
-      const mockSub = createMockCommunity({
+    function communityWithThreads(threads: ThreadComment[], address: string) {
+      return createMockCommunity({
         pageCids: { active: 'QmPage1' },
         pages: {},
-        getPage,
-      }, '12D3KooWOld')
-      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+        getPage: vi.fn().mockImplementation(async () => ({ comments: [...threads], nextCid: undefined }) as Page),
+      }, address)
+    }
 
+    async function startKeyedBoard(options: Partial<BoardManagerOptions> = {}) {
+      const keyBoardDir = join(dir, 'boards', KEY)
+      mkdirSync(keyBoardDir, { recursive: true })
+
+      const mock = createMockPKC()
+      mock.instance.communities = [unnamed]
+      const threads = [mockThread('QmAddr0'), mockThread('QmAddr1')]
+      const mockSub = communityWithThreads(threads, KEY)
+      vi.mocked(mock.instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      // capacity 1: every thread but the first is archived
       const boardManager = await startBoardManager({
-        communityAddress: '12D3KooWOld',
+        communityPublicKey: KEY,
         pkcRpcUrl: 'ws://localhost:9138',
-        boardDir: oldBoardDir,
-        perPage: 2,
-        pages: 1, // capacity 2, so 3 archived
-        onAddressChange: (oldAddr: string, newAddr: string) => {
-          renameSync(join(dir, 'boards', oldAddr), join(dir, 'boards', newAddr))
-        },
+        boardDir: keyBoardDir,
+        perPage: 1,
+        pages: 1,
+        ...options,
       })
-
-      // Wait for initial moderation
       await vi.waitFor(() => {
-        expect(publishedModerations).toHaveLength(3)
+        expect(mock.publishedModerations).toHaveLength(1)
       })
+      return { ...mock, boardManager, mockSub, keyBoardDir, threads }
+    }
 
-      // All initial moderations should use old address
-      for (const mod of publishedModerations) {
-        expect(mod.communityAddress).toBe('12D3KooWOld')
-      }
+    it('loads the community by its public key and addresses moderations to the key', async () => {
+      const { boardManager, instance, publishedModerations } = await startKeyedBoard()
 
-      // Simulate address change
-      publishedModerations.length = 0
-      mockSub.address = 'new.bso'
-      mockSub._triggerUpdate()
-
-      // Wait for new moderations after address change
-      // The threads are the same, so archived ones won't be re-archived.
-      // But we can verify the state was migrated.
-      await vi.waitFor(() => {
-        expect(existsSync(join(dir, 'boards', 'new.bso', 'state.json'))).toBe(true)
-      })
+      expect(instance.getCommunity).toHaveBeenCalledWith({ publicKey: KEY })
+      expect(publishedModerations[0].communityPublicKey).toBe(KEY)
+      expect(publishedModerations[0]).not.toHaveProperty('communityAddress')
 
       await boardManager.stop()
     })
 
-    it('does not migrate when address is unchanged', async () => {
-      const stableBoardDir = join(dir, 'boards', 'stable.bso')
-      mkdirSync(stableBoardDir, { recursive: true })
+    it('keeps the board directory, state and lock in place when the community is renamed', async () => {
+      const { boardManager, setHostedCommunities, keyBoardDir } = await startKeyedBoard()
+      const boardsBefore = readdirSync(join(dir, 'boards'))
+      const stateBefore = readFileSync(join(keyBoardDir, 'state.json'), 'utf-8')
 
-      const { instance } = createMockPKC()
-      const mockSub = createMockCommunity({
-        pageCids: {},
-        pages: {},
-      }, 'stable.bso')
-      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
-
-      const onAddressChange = vi.fn()
-      const boardManager = await startBoardManager({
-        communityAddress: 'stable.bso',
-        pkcRpcUrl: 'ws://localhost:9138',
-        boardDir: stableBoardDir,
-        onAddressChange,
-      })
-
-      // Trigger update without changing address
-      mockSub._triggerUpdate()
+      setHostedCommunities([named('random.bso')])
       await new Promise((r) => setTimeout(r, 100))
 
-      expect(onAddressChange).not.toHaveBeenCalled()
+      expect(readdirSync(join(dir, 'boards'))).toEqual(boardsBefore)
+      expect(existsSync(join(keyBoardDir, 'state.json.lock'))).toBe(true)
+      expect(readFileSync(join(keyBoardDir, 'state.json'), 'utf-8')).toBe(stateBefore)
 
+      await boardManager.stop()
+      expect(Object.keys(loadState(join(keyBoardDir, 'state.json')).signers)).toEqual([KEY])
+    })
+
+    // pkc-js ties a loaded community to the name it had and refuses later records that claim
+    // another one, so the instance loaded before a rename emits no more updates. Without
+    // loading the community again the board manager would stay up and moderate nothing.
+    it('loads the community again after a rename and moderates on its updates', async () => {
+      const { boardManager, instance, setHostedCommunities, mockSub, publishedModerations, threads } = await startKeyedBoard()
+
+      const renamedThreads = [mockThread('QmAddrNew'), ...threads]
+      const renamedSub = communityWithThreads(renamedThreads, 'random.bso')
+      vi.mocked(instance.getCommunity).mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+      setHostedCommunities([named('random.bso')])
+
+      await vi.waitFor(() => {
+        expect(publishedModerations).toHaveLength(2)
+      })
+      expect(instance.getCommunity).toHaveBeenCalledTimes(2)
+      expect(instance.getCommunity).toHaveBeenLastCalledWith({ publicKey: KEY })
+      expect(mockSub.stop).toHaveBeenCalledOnce()
+      expect(mockSub.removeListener).toHaveBeenCalledWith('update', expect.any(Function))
+      expect(publishedModerations[1]).toMatchObject({ commentCid: 'QmAddr0', communityPublicKey: KEY })
+      // One signer for the board's whole life: it is the one holding the moderator role
+      expect(vi.mocked(instance.createSigner).mock.calls.filter((call) => call.length === 0)).toHaveLength(1)
+
+      // The instance from before the rename is no longer listened to
+      threads.unshift(mockThread('QmIgnored'))
+      mockSub._triggerUpdate()
+      await new Promise((r) => setTimeout(r, 100))
+      expect(publishedModerations).toHaveLength(2)
+
+      await boardManager.stop()
+      expect(renamedSub.stop).toHaveBeenCalledOnce()
+    })
+
+    describe('what the log says about a rename', () => {
+      const debugModule = getPkcLoggerDebugModule()
+      let originalDebugLog: typeof debugModule.log
+      let lines: string[]
+
+      beforeEach(() => {
+        Logger.enable('bitsocial:5chan-board-manager*')
+        originalDebugLog = debugModule.log
+        lines = []
+        debugModule.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')) }
+      })
+
+      afterEach(() => {
+        debugModule.log = originalDebugLog
+        Logger.disable()
+      })
+
+      const indexOfLine = (text: string) => lines.findIndex((line) => line.includes(text))
+
+      it('logs the rename, that the community is loaded again, and that moderation continues', async () => {
+        const { boardManager, instance, setHostedCommunities } = await startKeyedBoard()
+        const renamedSub = communityWithThreads([], 'random.bso')
+        vi.mocked(instance.getCommunity).mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+        setHostedCommunities([named('random.bso')])
+        await vi.waitFor(() => {
+          expect(indexOfLine('moderation continues')).toBeGreaterThan(-1)
+        })
+        await boardManager.stop()
+
+        const renamed = indexOfLine(`community ${KEY} is now addressed as random.bso (was ${KEY})`)
+        const loading = indexOfLine(`loading community ${KEY} again as random.bso: the one loaded before the rename receives no more updates`)
+        const loaded = indexOfLine(`community ${KEY} loaded again as random.bso, moderation continues`)
+        expect(renamed).toBeGreaterThan(-1)
+        expect(loading).toBeGreaterThan(renamed)
+        expect(loaded).toBeGreaterThan(loading)
+      })
+
+      it('logs an error saying it will try again when the community cannot be loaded again', async () => {
+        const { boardManager, instance, setHostedCommunities } = await startKeyedBoard()
+        vi.mocked(instance.getCommunity).mockRejectedValue(new Error('community unavailable'))
+
+        setHostedCommunities([named('random.bso')])
+        await vi.waitFor(() => {
+          expect(indexOfLine('failed to follow the rename')).toBeGreaterThan(-1)
+        })
+        await boardManager.stop()
+
+        expect(lines[indexOfLine('failed to follow the rename')]).toContain(
+          `failed to follow the rename of ${KEY} to random.bso, it is not moderated until this works, trying again in 30s: Error: community unavailable`,
+        )
+        expect(indexOfLine('moderation continues')).toBe(-1)
+      })
+    })
+
+    it('tries again until the renamed community loads, then moderates it', async () => {
+      const { boardManager, instance, setHostedCommunities, publishedModerations } = await startKeyedBoard({ renameRetryIntervalMs: 20 })
+      const renamedSub = communityWithThreads([mockThread('QmNew0'), mockThread('QmNew1')], 'random.bso')
+      vi.mocked(instance.getCommunity)
+        .mockRejectedValueOnce(new Error('community unavailable'))
+        .mockRejectedValueOnce(new Error('community unavailable'))
+        .mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      setHostedCommunities([named('random.bso')])
+
+      await vi.waitFor(() => {
+        expect(publishedModerations.map((m) => m.commentCid)).toContain('QmNew1')
+      })
+      // the start, two failed reloads and the one that worked
+      expect(instance.getCommunity).toHaveBeenCalledTimes(4)
       await boardManager.stop()
     })
 
-    it('gracefully handles lock conflict on new address', async () => {
-      const conflictBoardDir = join(dir, 'boards', '12D3KooWConflict')
-      mkdirSync(conflictBoardDir, { recursive: true })
+    it('does not reload a second time when a later rename loaded after an earlier one failed', async () => {
+      const { boardManager, instance, setHostedCommunities } = await startKeyedBoard({ renameRetryIntervalMs: 50 })
+      const renamedSub = communityWithThreads([], 'second.bso')
+      vi.mocked(instance.getCommunity)
+        .mockRejectedValueOnce(new Error('community unavailable'))
+        .mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
-      const { instance } = createMockPKC()
-      const mockSub = createMockCommunity({
-        pageCids: {},
-        pages: {},
-      }, '12D3KooWConflict')
-      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
-
-      const onAddressChange = vi.fn().mockImplementation((oldAddr: string, newAddr: string) => {
-        renameSync(join(dir, 'boards', oldAddr), join(dir, 'boards', newAddr))
-        // Stand in for a concurrent live daemon at the new location: create the
-        // proper-lockfile mkdir-style lock directly so the daemon's acquire call
-        // fails with EEXIST + fresh mtime → "lock already being held".
-        mkdirSync(join(dir, 'boards', newAddr, 'state.json.lock'))
+      // The second rename arrives while the reload for the first is still pending
+      setHostedCommunities([named('first.bso')])
+      setHostedCommunities([named('second.bso')])
+      await vi.waitFor(() => {
+        expect(instance.getCommunity).toHaveBeenCalledTimes(3)
       })
-      const boardManager = await startBoardManager({
-        communityAddress: '12D3KooWConflict',
-        pkcRpcUrl: 'ws://localhost:9138',
-        boardDir: conflictBoardDir,
-        onAddressChange,
-      })
+      await new Promise((r) => setTimeout(r, 200))
 
-      // Simulate address change to conflicting address
-      mockSub.address = 'conflict.bso'
-      mockSub._triggerUpdate()
+      // the start, the failed reload and the one that worked: no retry of the failed one
+      expect(instance.getCommunity).toHaveBeenCalledTimes(3)
+      expect(renamedSub.stop).not.toHaveBeenCalled()
+      await boardManager.stop()
+    })
+
+    it('follows a rename that happened while the board was starting', async () => {
+      const keyBoardDir = join(dir, 'boards', KEY)
+      mkdirSync(keyBoardDir, { recursive: true })
+      const mock = createMockPKC()
+      mock.instance.communities = [unnamed]
+      const loadedBeforeRename = communityWithThreads([], KEY)
+      const loadedAfterRename = communityWithThreads([], 'random.bso')
+      vi.mocked(mock.instance.getCommunity)
+        .mockImplementationOnce(async () => {
+          // Renamed before the board manager listens for renames: no event will tell it
+          mock.instance.communities = [named('random.bso')]
+          return loadedBeforeRename as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>
+        })
+        .mockResolvedValue(loadedAfterRename as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      const boardManager = await startBoardManager({ communityPublicKey: KEY, pkcRpcUrl: 'ws://localhost:9138', boardDir: keyBoardDir })
+      await vi.waitFor(() => {
+        expect(mock.instance.getCommunity).toHaveBeenCalledTimes(2)
+        expect(loadedAfterRename.update).toHaveBeenCalled()
+      })
+      expect(loadedBeforeRename.stop).toHaveBeenCalled()
+      await boardManager.stop()
+    })
+
+    it('stops trying to load a renamed community once stopped', async () => {
+      const { boardManager, instance, setHostedCommunities } = await startKeyedBoard({ renameRetryIntervalMs: 20 })
+      vi.mocked(instance.getCommunity).mockRejectedValue(new Error('community unavailable'))
+
+      setHostedCommunities([named('random.bso')])
+      await vi.waitFor(() => {
+        expect(vi.mocked(instance.getCommunity).mock.calls.length).toBeGreaterThanOrEqual(2)
+      })
+      await boardManager.stop()
+      const callsAtStop = vi.mocked(instance.getCommunity).mock.calls.length
       await new Promise((r) => setTimeout(r, 100))
 
-      // onAddressChange was called (rename happened), but lock acquisition failed
-      // so rollback calls onAddressChange again to rename back
-      expect(onAddressChange).toHaveBeenCalledTimes(2)
+      expect(instance.getCommunity).toHaveBeenCalledTimes(callsAtStop)
+    })
 
-      // Original state/lock should still exist (rollback renamed dir back)
-      expect(existsSync(join(dir, 'boards', '12D3KooWConflict', 'state.json'))).toBe(true)
-      expect(existsSync(join(dir, 'boards', '12D3KooWConflict', 'state.json.lock'))).toBe(true)
+    it('does not load the community again when other communities change', async () => {
+      const { boardManager, instance, setHostedCommunities } = await startKeyedBoard()
+
+      setHostedCommunities([unnamed, { name: 'other.bso', publicKey: '12D3KooWOther', address: 'other.bso', started: true }])
+      await new Promise((r) => setTimeout(r, 100))
+
+      expect(instance.getCommunity).toHaveBeenCalledTimes(1)
+      await boardManager.stop()
+    })
+
+    it('stops watching for renames when stopped', async () => {
+      const { boardManager, instance, setHostedCommunities, communitiesChangeListenerCount } = await startKeyedBoard()
+      expect(communitiesChangeListenerCount()).toBe(1)
 
       await boardManager.stop()
+
+      expect(communitiesChangeListenerCount()).toBe(0)
+      setHostedCommunities([named('random.bso')])
+      await new Promise((r) => setTimeout(r, 50))
+      expect(instance.getCommunity).toHaveBeenCalledTimes(1)
     })
   })
 
@@ -2636,7 +2697,7 @@ describe('board manager logic', () => {
       vi.mocked(instance1.getCommunity).mockResolvedValue(mockSub1 as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager1 = await startBoardManager({
-        communityAddress: 'board1.bso',
+        communityPublicKey: 'board1.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: board1Dir,
         perPage: 15,
@@ -2656,7 +2717,7 @@ describe('board manager logic', () => {
       vi.mocked(instance2.getCommunity).mockResolvedValue(mockSub2 as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager2 = await startBoardManager({
-        communityAddress: 'board2.bso',
+        communityPublicKey: 'board2.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir: board2Dir,
         perPage: 15,
@@ -2685,6 +2746,175 @@ describe('board manager logic', () => {
     })
   })
 
+  describe('log tags', () => {
+    // Each line about a board carries the board's identifiers as pkc-logger tags, under the
+    // keys pkc-js uses for its own lines, so one search of the log finds a board or a comment.
+    const KEY = '12D3KooWTagKey'
+    const named = (name: string) => ({ name, publicKey: KEY, address: name, started: true })
+    let entries: LogEntry[]
+    let stopListening: () => void
+
+    beforeEach(() => {
+      Logger.enable('bitsocial:5chan-board-manager*')
+      entries = []
+      stopListening = Logger.addListener((entry) => { entries.push(entry) })
+    })
+
+    afterEach(() => {
+      stopListening()
+      Logger.disable()
+    })
+
+    const entryWith = (text: string) => {
+      const entry = entries.find((candidate) => candidate.msg.includes(text))
+      if (!entry) throw new Error(`no log line containing "${text}" in:\n${entries.map((e) => e.msg).join('\n')}`)
+      return entry
+    }
+
+    function threadsWithDeletedReply() {
+      return [
+        mockThread('QmNewest'),
+        mockThread('QmOverCapacity', {
+          replies: {
+            pages: { newFlat: { comments: [mockThread('QmDeletedReply', { deleted: true })], nextCid: undefined } },
+            pageCids: {},
+          },
+        }),
+      ]
+    }
+
+    async function startTaggedBoard(hosted: PKCInstance['communities'], communityProps: { address?: string; name?: string } = {}) {
+      const mock = createMockPKC()
+      mock.instance.communities = hosted
+      const threads = threadsWithDeletedReply()
+      const mockSub = createMockCommunity({
+        pageCids: { active: 'QmPage1' },
+        pages: {},
+        getPage: vi.fn().mockImplementation(async () => ({ comments: [...threads], nextCid: undefined }) as Page),
+      }, communityProps.address ?? hosted[0]?.address ?? KEY)
+      Object.assign(mockSub, { name: communityProps.name })
+      vi.mocked(mock.instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      // capacity 1: QmOverCapacity is archived, its deleted reply is purged
+      const boardManager = await startBoardManager({
+        communityPublicKey: KEY,
+        pkcRpcUrl: 'ws://localhost:9138',
+        boardDir,
+        perPage: 1,
+        pages: 1,
+      })
+      await vi.waitFor(() => {
+        expect(mock.publishedModerations).toHaveLength(2)
+      })
+      return { ...mock, boardManager, mockSub, threads }
+    }
+
+    it('tags every line with the public key, and with the name once the RPC node has been reached', async () => {
+      const { boardManager } = await startTaggedBoard([named('tagged.bso')])
+      await boardManager.stop()
+
+      // Logged before the connection: the name is not known yet
+      expect(entryWith('starting board manager for').tags).toEqual({ publicKey: KEY })
+      expect(entryWith('board manager running for').tags).toEqual({ publicKey: KEY, name: 'tagged.bso' })
+      expect(entryWith('board manager stopped for').tags).toEqual({ publicKey: KEY, name: 'tagged.bso' })
+      expect(boardManager.name).toBe('tagged.bso')
+      for (const entry of entries) {
+        expect(entry.tags.publicKey, entry.msg).toBe(KEY)
+        expect(entry.namespace).toBe('bitsocial:5chan-board-manager:archiver')
+      }
+    })
+
+    it('adds cid to a line about a comment, and parentCid when it is a reply', async () => {
+      const { boardManager } = await startTaggedBoard([named('tagged.bso')])
+      await boardManager.stop()
+
+      expect(entryWith('archiving thread QmOverCapacity').tags).toEqual({
+        publicKey: KEY, name: 'tagged.bso', cid: 'QmOverCapacity',
+      })
+      expect(entryWith('purging author-deleted comment QmDeletedReply').tags).toEqual({
+        publicKey: KEY, name: 'tagged.bso', cid: 'QmDeletedReply', parentCid: 'QmOverCapacity',
+      })
+    })
+
+    it('tags the line of a failed moderation with the comment it was for', async () => {
+      const mock = createMockPKC()
+      mock.instance.communities = [named('tagged.bso')]
+      vi.mocked(mock.instance.createCommentModeration).mockRejectedValue(new Error('publish refused'))
+      const threads = threadsWithDeletedReply()
+      const mockSub = createMockCommunity({
+        pageCids: { active: 'QmPage1' },
+        pages: {},
+        getPage: vi.fn().mockResolvedValue({ comments: threads, nextCid: undefined } as Page),
+      }, 'tagged.bso')
+      vi.mocked(mock.instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+
+      const boardManager = await startBoardManager({ communityPublicKey: KEY, pkcRpcUrl: 'ws://localhost:9138', boardDir, perPage: 1, pages: 1 })
+      await vi.waitFor(() => {
+        expect(entries.some((entry) => entry.msg.includes('failed to purge deleted reply'))).toBe(true)
+      })
+      await boardManager.stop()
+
+      expect(entryWith('failed to archive thread QmOverCapacity')).toMatchObject({
+        level: 'error', tags: { publicKey: KEY, name: 'tagged.bso', cid: 'QmOverCapacity' },
+      })
+      expect(entryWith('failed to purge deleted reply QmDeletedReply').tags).toEqual({
+        publicKey: KEY, name: 'tagged.bso', cid: 'QmDeletedReply', parentCid: 'QmOverCapacity',
+      })
+    })
+
+    it('has no name tag for a community without a name', async () => {
+      const { boardManager } = await startTaggedBoard([{ publicKey: KEY, address: KEY, started: true }])
+      await boardManager.stop()
+
+      expect(entries.length).toBeGreaterThan(3)
+      for (const entry of entries) {
+        expect(entry.tags, entry.msg).not.toHaveProperty('name')
+        expect(Object.values(entry.tags)).not.toContain('')
+      }
+      expect(boardManager.name).toBeUndefined()
+    })
+
+    it('tags a start failure with the public key only when the RPC node is unreachable', async () => {
+      vi.mocked(connectToPkcRpc).mockRejectedValueOnce(new Error('RPC unavailable'))
+
+      await expect(startBoardManager({ communityPublicKey: KEY, pkcRpcUrl: 'ws://localhost:9138', boardDir }))
+        .rejects.toThrow('RPC unavailable')
+
+      expect(entries.map((entry) => entry.tags)).toEqual([{ publicKey: KEY }])
+    })
+
+    it('follows a rename: later lines carry the new name', async () => {
+      const { boardManager, instance, setHostedCommunities, threads, publishedModerations } = await startTaggedBoard([named('tagged.bso')])
+
+      const renamedSub = createMockCommunity({
+        pageCids: { active: 'QmPage1' },
+        pages: {},
+        getPage: vi.fn().mockResolvedValue({ comments: [mockThread('QmAfterRename'), mockThread('QmNewest'), ...threads.slice(1)], nextCid: undefined } as Page),
+      }, 'renamed.bso')
+      vi.mocked(instance.getCommunity).mockResolvedValue(renamedSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+      setHostedCommunities([named('renamed.bso')])
+      await vi.waitFor(() => {
+        expect(publishedModerations.some((mod) => mod.commentCid === 'QmNewest')).toBe(true)
+      })
+      await boardManager.stop()
+
+      expect(entryWith('archiving thread QmOverCapacity').tags.name).toBe('tagged.bso')
+      expect(entryWith('archiving thread QmNewest').tags).toEqual({ publicKey: KEY, name: 'renamed.bso', cid: 'QmNewest' })
+      expect(entryWith('board manager stopped for').tags).toEqual({ publicKey: KEY, name: 'renamed.bso' })
+      expect(boardManager.name).toBe('renamed.bso')
+    })
+
+    it('drops the name tag when a community loses its name', async () => {
+      const { boardManager, setHostedCommunities } = await startTaggedBoard([named('tagged.bso')])
+
+      setHostedCommunities([{ publicKey: KEY, address: KEY, started: true }])
+      await new Promise((r) => setTimeout(r, 50))
+      await boardManager.stop()
+
+      expect(entryWith('board manager stopped for').tags).toEqual({ publicKey: KEY })
+    })
+  })
+
   describe('heartbeat', () => {
     const debugModule = getPkcLoggerDebugModule()
     let originalDebugLog: typeof debugModule.log
@@ -2702,16 +2932,18 @@ describe('board manager logic', () => {
       Logger.disable()
     })
 
-    function heartbeatLogs(): unknown[][] {
-      return debugLogSpy.mock.calls.filter(
-        (c) => typeof c[0] === 'string' && c[0].includes('heartbeat'),
-      )
+    // pkc-logger hands `debug` a format string and its arguments ("[%s] %s", tags, message for a
+    // tagged line), so the message is not in a fixed position: match on the line as printed.
+    function printedLines(): string[] {
+      return debugLogSpy.mock.calls.map((call) => formatWithOptions({ colors: false }, ...(call as [unknown, ...unknown[]])))
     }
 
-    function staleLogs(): unknown[][] {
-      return debugLogSpy.mock.calls.filter(
-        (c) => typeof c[0] === 'string' && c[0].includes('no update events for'),
-      )
+    function heartbeatLogs(): string[] {
+      return printedLines().filter((line) => line.includes('heartbeat — last update'))
+    }
+
+    function staleLogs(): string[] {
+      return printedLines().filter((line) => line.includes('no update events for'))
     }
 
     it('touches the heartbeat file and logs a heartbeat line on each tick', async () => {
@@ -2722,7 +2954,7 @@ describe('board manager logic', () => {
       const heartbeatPath = join(dir, 'heartbeat')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         heartbeatPath,
@@ -2747,7 +2979,7 @@ describe('board manager logic', () => {
       vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         heartbeatIntervalMs: 30,
@@ -2768,7 +3000,7 @@ describe('board manager logic', () => {
       const heartbeatPath = join(dir, 'heartbeat')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         heartbeatPath,
@@ -2796,7 +3028,7 @@ describe('board manager logic', () => {
       const heartbeatPath = join(dir, 'heartbeat')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         heartbeatPath,
@@ -2827,7 +3059,7 @@ describe('board manager logic', () => {
       const heartbeatPath = join(dir, 'heartbeat')
 
       const boardManager = await startBoardManager({
-        communityAddress: 'board.bso',
+        communityPublicKey: 'board.bso',
         pkcRpcUrl: 'ws://localhost:9138',
         boardDir,
         heartbeatPath,

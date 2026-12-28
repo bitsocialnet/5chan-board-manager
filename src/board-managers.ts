@@ -3,16 +3,16 @@ import { join } from 'node:path'
 import chokidar, { type FSWatcher } from 'chokidar'
 import Logger from '@pkcprotocol/pkc-logger'
 import { startBoardManager } from './board-manager.js'
-import { loadConfig, globalConfigPath, renameBoardConfig } from './config-manager.js'
+import { loadConfig, globalConfigPath } from './config-manager.js'
 import { resolveBoardManagerOptions } from './multi-config.js'
-import type { BoardManagerResult, MultiBoardConfig } from './types.js'
+import type { BoardManagerResult, InvalidBoardConfig, MultiBoardConfig } from './types.js'
 
-const log = Logger('bitsocial:5chan-board-manager')
+const log = Logger({ namespace: 'bitsocial:5chan-board-manager' })
 
 /**
  * A board whose manager failed to start is retried by the reconcile loop, first after this
  * delay, doubling after each failed retry up to START_RETRY_MAX_MS. The cause is often fixed
- * outside the config (a remote board's owner makes the signer a moderator, a stale state lock
+ * outside the config (a board is imported on the RPC node, a stale state lock
  * expires), so nothing else would ever start the board again before a daemon restart.
  */
 const START_RETRY_BASE_MS = 30_000
@@ -50,65 +50,71 @@ export async function startBoardManagers(
   /** Boards in `errors`, with how many starts failed in a row and when to try again. */
   const startRetries = new Map<string, { failures: number; retryAt: number }>()
   let currentConfig = initialConfig
-  let reloading = false
+  let reloading: Promise<void> | undefined
   let reloadPending = false
   let stopped = false
 
-  function recordStartFailure(address: string, err: unknown): void {
+  function recordStartFailure(publicKey: string, err: unknown): void {
     const error = err instanceof Error ? err : new Error(String(err))
-    const failures = (startRetries.get(address)?.failures ?? 0) + 1
+    const failures = (startRetries.get(publicKey)?.failures ?? 0) + 1
     const retryDelayMs = Math.min(START_RETRY_BASE_MS * 2 ** (failures - 1), START_RETRY_MAX_MS)
-    startRetries.set(address, { failures, retryAt: Date.now() + retryDelayMs })
-    log.error(`failed to start board manager for ${address}: ${error.message} (retrying in ${retryDelayMs / 1000}s)`)
-    errors.set(address, error)
+    startRetries.set(publicKey, { failures, retryAt: Date.now() + retryDelayMs })
+    boardLog(publicKey).error(`failed to start board manager for ${publicKey}: ${error.message} (retrying in ${retryDelayMs / 1000}s)`)
+    errors.set(publicKey, error)
   }
 
-  function forgetStartFailure(address: string): void {
-    errors.delete(address)
-    startRetries.delete(address)
+  function forgetStartFailure(publicKey: string): void {
+    errors.delete(publicKey)
+    startRetries.delete(publicKey)
   }
 
-  function onAddressChange(oldAddress: string, newAddress: string): void {
-    // Update boardManagers map key
-    const manager = boardManagers.get(oldAddress)
+  // The supervisor's lines about a board carry the tags the board's own lines do, so a search
+  // for a board's public key also shows why it was stopped or failed to start. The supervisor
+  // has no RPC connection: it learns a board's name from its running manager, and keeps the
+  // last one for lines logged while the board is down.
+  const knownNames = new Map<string, string>()
+  function boardLog(publicKey: string) {
+    // The remembered name is only for a board that is down: a running board without a name
+    // has lost it, and its lines must not keep the old one.
+    const manager = boardManagers.get(publicKey)
+    const name = manager ? manager.name : knownNames.get(publicKey)
     if (manager) {
-      boardManagers.delete(oldAddress)
-      boardManagers.set(newAddress, manager)
+      if (name) knownNames.set(publicKey, name)
+      else knownNames.delete(publicKey)
     }
-
-    // Update errors map key
-    const error = errors.get(oldAddress)
-    if (error) {
-      errors.delete(oldAddress)
-      errors.set(newAddress, error)
-    }
-
-    // Update currentConfig.boards in-place so the next hot-reload diff
-    // sees the new address and does not trigger a spurious remove+add
-    const boardEntry = currentConfig.boards.find((b) => b.address === oldAddress)
-    if (boardEntry) {
-      boardEntry.address = newAddress
-    }
-
-    // Rename config file on disk
-    try {
-      renameBoardConfig(configDir, oldAddress, newAddress)
-    } catch (err) {
-      log.error(`failed to rename board config from ${oldAddress} to ${newAddress}: ${err}`)
-    }
-
-    log(`board address changed: ${oldAddress} → ${newAddress}`)
+    return log.child({ tags: { publicKey, name } })
   }
+
+  // A board directory that fails to load is reported once per distinct problem, not on every
+  // reconcile. It is keyed by directory name in `errors`, beside the boards that failed to start.
+  /** Running boards whose config was unreadable while the global settings changed. */
+  const missedGlobalChange = new Set<string>()
+  const reportedInvalid = new Map<string, string>()
+  function reportInvalidBoards(invalidBoards: InvalidBoardConfig[] = []): void {
+    const current = new Set(invalidBoards.map((entry) => entry.dirName))
+    for (const dirName of [...reportedInvalid.keys()]) {
+      if (current.has(dirName)) continue
+      reportedInvalid.delete(dirName)
+      if (!boardManagers.has(dirName)) errors.delete(dirName)
+    }
+    for (const { dirName, error } of invalidBoards) {
+      if (reportedInvalid.get(dirName) === error.message) continue
+      reportedInvalid.set(dirName, error.message)
+      log.error(`cannot load board directory ${dirName}: ${error.message}`)
+      if (!boardManagers.has(dirName)) errors.set(dirName, error)
+    }
+  }
+  reportInvalidBoards(initialConfig.invalidBoards)
 
   // Start initial board managers sequentially
   for (const board of initialConfig.boards) {
     const options = resolveBoardManagerOptions(board, initialConfig, configDir)
     try {
-      log(`starting board manager for ${board.address}`)
-      const result = await startBoardManager({ ...options, ...runtimeOptions, onAddressChange })
-      boardManagers.set(board.address, result)
+      boardLog(board.publicKey)(`starting board manager for ${board.publicKey}`)
+      const result = await startBoardManager({ ...options, ...runtimeOptions })
+      boardManagers.set(board.publicKey, result)
     } catch (err) {
-      recordStartFailure(board.address, err)
+      recordStartFailure(board.publicKey, err)
     }
   }
 
@@ -119,7 +125,7 @@ export async function startBoardManagers(
     )
   }
 
-  async function handleConfigChange(): Promise<void> {
+  function handleConfigChange(): void {
     if (stopped) return
     if (reloading) {
       // A reload is already running — remember that another change arrived so
@@ -128,16 +134,18 @@ export async function startBoardManagers(
       reloadPending = true
       return
     }
-    reloading = true
-
-    try {
-      do {
-        reloadPending = false
-        await reloadOnce()
-      } while (reloadPending && !stopped)
-    } finally {
-      reloading = false
-    }
+    reloading = (async () => {
+      try {
+        do {
+          reloadPending = false
+          await reloadOnce()
+        } while (reloadPending && !stopped)
+      } catch (error) {
+        log.error(`failed to reconcile config: ${error}`)
+      } finally {
+        reloading = undefined
+      }
+    })()
   }
 
   async function reloadOnce(): Promise<void> {
@@ -149,7 +157,22 @@ export async function startBoardManagers(
       return
     }
 
-    const { added, removed, changed } = diffConfigsWithGlobal(currentConfig, newConfig)
+    reportInvalidBoards(newConfig.invalidBoards)
+    // A running board whose config has become unreadable (a hand edit gone wrong) keeps running on
+    // the config it started with, and stays in the stored config under it. Otherwise fixing the
+    // file would look like a new board and start a second manager beside the one still holding
+    // the lock, and deleting the directory would never stop it.
+    const unreadable = new Set((newConfig.invalidBoards ?? []).map((entry) => entry.dirName))
+    // Only a board that is running: one that failed to start has nothing to keep, and carrying
+    // it over would make its repaired config look unchanged, so it would never be started.
+    const keptRunning = currentConfig.boards.filter((board) => unreadable.has(board.publicKey) && boardManagers.has(board.publicKey))
+    if (keptRunning.length > 0) {
+      newConfig = { ...newConfig, boards: [...newConfig.boards, ...keptRunning] }
+    }
+    const { added, removed, changed, globalChanged } = diffConfigsWithGlobal(currentConfig, newConfig, keptRunning, missedGlobalChange)
+    // A board kept running through a change of the global settings still runs on the old ones
+    if (globalChanged) for (const board of keptRunning) missedGlobalChange.add(board.publicKey)
+    for (const publicKey of [...removed, ...changed.map((board) => board.publicKey)]) missedGlobalChange.delete(publicKey)
 
     if (added.length === 0 && removed.length === 0 && changed.length === 0) {
       currentConfig = newConfig
@@ -158,54 +181,59 @@ export async function startBoardManagers(
     }
 
     // Stop removed board managers
-    for (const address of removed) {
-      const manager = boardManagers.get(address)
+    for (const publicKey of removed) {
+      const manager = boardManagers.get(publicKey)
       if (manager) {
         try {
-          log(`stopping board manager for removed board ${address}`)
+          boardLog(publicKey)(`stopping board manager for removed board ${publicKey}`)
           await manager.stop()
         } catch (err) {
-          log.error(`failed to stop board manager for ${address}: ${err}`)
+          boardLog(publicKey).error(`failed to stop board manager for ${publicKey}: ${err}`)
         }
-        boardManagers.delete(address)
+        boardManagers.delete(publicKey)
       }
-      forgetStartFailure(address)
+      // A directory that does not load keeps the error reported for it above
+      if (!unreadable.has(publicKey)) errors.delete(publicKey)
+      startRetries.delete(publicKey)
+      knownNames.delete(publicKey)
     }
 
     // Restart changed board managers
     for (const board of changed) {
-      const manager = boardManagers.get(board.address)
+      const manager = boardManagers.get(board.publicKey)
       if (manager) {
         try {
-          log(`stopping board manager for changed board ${board.address}`)
+          boardLog(board.publicKey)(`stopping board manager for changed board ${board.publicKey}`)
           await manager.stop()
         } catch (err) {
-          log.error(`failed to stop board manager for ${board.address}: ${err}`)
+          boardLog(board.publicKey).error(`failed to stop board manager for ${board.publicKey}: ${err}`)
         }
-        boardManagers.delete(board.address)
+        boardManagers.delete(board.publicKey)
       }
-      forgetStartFailure(board.address)
+      forgetStartFailure(board.publicKey)
+      if (stopped) return
 
       const options = resolveBoardManagerOptions(board, newConfig, configDir)
       try {
-        log(`starting board manager for changed board ${board.address}`)
-        const result = await startBoardManager({ ...options, ...runtimeOptions, onAddressChange })
-        boardManagers.set(board.address, result)
+        boardLog(board.publicKey)(`starting board manager for changed board ${board.publicKey}`)
+        const result = await startBoardManager({ ...options, ...runtimeOptions })
+        boardManagers.set(board.publicKey, result)
       } catch (err) {
-        recordStartFailure(board.address, err)
+        recordStartFailure(board.publicKey, err)
       }
     }
 
     // Start added board managers
     for (const board of added) {
+      if (stopped) return
       const options = resolveBoardManagerOptions(board, newConfig, configDir)
       try {
-        log(`starting board manager for added board ${board.address}`)
-        const result = await startBoardManager({ ...options, ...runtimeOptions, onAddressChange })
-        boardManagers.set(board.address, result)
-        forgetStartFailure(board.address)
+        boardLog(board.publicKey)(`starting board manager for added board ${board.publicKey}`)
+        const result = await startBoardManager({ ...options, ...runtimeOptions })
+        boardManagers.set(board.publicKey, result)
+        forgetStartFailure(board.publicKey)
       } catch (err) {
-        recordStartFailure(board.address, err)
+        recordStartFailure(board.publicKey, err)
       }
     }
 
@@ -222,18 +250,18 @@ export async function startBoardManagers(
   async function retryFailedBoards(config: MultiBoardConfig): Promise<void> {
     for (const board of config.boards) {
       if (stopped) return
-      const retry = startRetries.get(board.address)
-      if (!retry || Date.now() < retry.retryAt || boardManagers.has(board.address)) continue
+      const retry = startRetries.get(board.publicKey)
+      if (!retry || Date.now() < retry.retryAt || boardManagers.has(board.publicKey)) continue
 
       const options = resolveBoardManagerOptions(board, config, configDir)
       try {
-        log(`retrying board manager for ${board.address} after ${retry.failures} failed start(s)`)
-        const result = await startBoardManager({ ...options, ...runtimeOptions, onAddressChange })
-        boardManagers.set(board.address, result)
-        forgetStartFailure(board.address)
-        log(`board manager for ${board.address} started on retry, ${boardManagers.size} running`)
+        boardLog(board.publicKey)(`retrying board manager for ${board.publicKey} after ${retry.failures} failed start(s)`)
+        const result = await startBoardManager({ ...options, ...runtimeOptions })
+        boardManagers.set(board.publicKey, result)
+        forgetStartFailure(board.publicKey)
+        boardLog(board.publicKey)(`board manager for ${board.publicKey} started on retry, ${boardManagers.size} running`)
       } catch (err) {
-        recordStartFailure(board.address, err)
+        recordStartFailure(board.publicKey, err)
       }
     }
   }
@@ -312,12 +340,15 @@ export async function startBoardManagers(
       clearInterval(reconcileTimer)
       if (debounceTimer) clearTimeout(debounceTimer)
       await Promise.all(watchers.map((w) => w.close()))
+      // A retry or hot reload may still register a manager or be stopping an old one.
+      // Take the shutdown snapshot only after that pass has finished.
+      await reloading
       const results = await Promise.allSettled(
-        [...boardManagers.entries()].map(async ([address, manager]) => {
+        [...boardManagers.entries()].map(async ([publicKey, manager]) => {
           try {
             await manager.stop()
           } catch (err) {
-            log.error(`error stopping board manager for ${address}: ${err}`)
+            boardLog(publicKey).error(`error stopping board manager for ${publicKey}: ${err}`)
             throw err
           }
         }),
@@ -337,15 +368,18 @@ export async function startBoardManagers(
 function diffConfigsWithGlobal(
   oldConfig: MultiBoardConfig,
   newConfig: MultiBoardConfig,
-): { added: MultiBoardConfig['boards']; removed: string[]; changed: MultiBoardConfig['boards'] } {
-  const oldAddresses = new Set(oldConfig.boards.map((b) => b.address))
-  const newAddresses = new Set(newConfig.boards.map((b) => b.address))
-  const oldByAddress = new Map(oldConfig.boards.map((b) => [b.address, b]))
-
-  const added = newConfig.boards.filter((b) => !oldAddresses.has(b.address))
+  /** Boards carried over unchanged because their config could not be read: never restarted. */
+  keptRunning: MultiBoardConfig['boards'] = [],
+  /** Boards that were kept running through an earlier global change, restarted once readable. */
+  missedGlobalChange: ReadonlySet<string> = new Set(),
+): { added: MultiBoardConfig['boards']; removed: string[]; changed: MultiBoardConfig['boards']; globalChanged: boolean } {
+  const oldKeys = new Set(oldConfig.boards.map((b) => b.publicKey))
+  const newKeys = new Set(newConfig.boards.map((b) => b.publicKey))
+  const oldByKey = new Map(oldConfig.boards.map((b) => [b.publicKey, b]))
+  const added = newConfig.boards.filter((b) => !oldKeys.has(b.publicKey))
   const removed = oldConfig.boards
-    .filter((b) => !newAddresses.has(b.address))
-    .map((b) => b.address)
+    .filter((b) => !newKeys.has(b.publicKey))
+    .map((b) => b.publicKey)
 
   // Check if global settings changed
   const globalChanged =
@@ -355,10 +389,11 @@ function diffConfigsWithGlobal(
 
   const changed: MultiBoardConfig['boards'] = []
   for (const newBoard of newConfig.boards) {
-    const oldBoard = oldByAddress.get(newBoard.address)
+    const oldBoard = oldByKey.get(newBoard.publicKey)
     if (!oldBoard) continue // added, not changed
+    if (keptRunning.includes(newBoard)) continue
 
-    if (globalChanged) {
+    if (globalChanged || missedGlobalChange.has(newBoard.publicKey)) {
       // Global config changed — restart all existing boards
       changed.push(newBoard)
     } else if (boardConfigChanged(oldBoard, newBoard)) {
@@ -366,7 +401,7 @@ function diffConfigsWithGlobal(
     }
   }
 
-  return { added, removed, changed }
+  return { added, removed, changed, globalChanged }
 }
 
 function boardConfigChanged(a: MultiBoardConfig['boards'][number], b: MultiBoardConfig['boards'][number]): boolean {

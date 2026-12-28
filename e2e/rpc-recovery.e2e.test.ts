@@ -81,7 +81,7 @@ it('exits on RPC loss and resumes capacity archiving with fresh subscriptions af
   const launch = () => { const daemon = startDaemon(dir); daemons.push(daemon); return daemon }
   try {
     saveGlobalConfig(dir, { rpcUrl: proxy.url })
-    saveBoardConfig(dir, { address, perPage: 1, pages: 2 })
+    saveBoardConfig(dir, { publicKey: address, perPage: 1, pages: 2 })
     const first = await publishThread(pkc, address, 'Before outage 1')
     await waitForThreadInPages(sub, first.cid)
     const second = await publishThread(pkc, address, 'Before outage 2')

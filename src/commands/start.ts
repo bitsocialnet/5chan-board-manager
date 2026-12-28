@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { loadConfig } from '../config-manager.js'
 import { startBoardManagers, type BoardManagers } from '../board-managers.js'
 import { pipeDebugLogsToLogFile } from '../file-logger.js'
+import { migrateBoardLayoutIfNeeded } from '../layout-migration.js'
+import { resolveRpcUrlForConfigDir } from '../multi-config.js'
 import { LOG_PATH } from '../defaults.js'
 
 export default class Start extends Command {
@@ -47,15 +49,28 @@ uncaught errors still reach the terminal.`
     let logFilePath: string | undefined
     let logFile: Awaited<ReturnType<typeof pipeDebugLogsToLogFile>>['logFile'] | undefined
     let stdoutWrite: typeof process.stdout.write = process.stdout.write.bind(process.stdout)
+    let restoreOutput = (): void => {}
 
     if (!skipFileLogging) {
       const piped = await pipeDebugLogsToLogFile(flags['log-path'])
       logFilePath = piped.logFilePath
       logFile = piped.logFile
       stdoutWrite = piped.stdoutWrite
+      restoreOutput = piped.restore
       stdoutWrite(`To view logs, run: 5chan logs\n`)
       stdoutWrite(`For custom debug logging, restart with DEBUG env, e.g.: DEBUG='bitsocial:5chan-board-manager*,pkc*,pkc-js*' 5chan start\n`)
       stdoutWrite(`Daemon log file: ${logFilePath}\n`)
+    }
+
+    // Also needed after a failed start or stop: the lines saying why are the last ones written,
+    // and neither process.exit() nor the error thrown out of run() waits for the stream.
+    let logFileFlushed: Promise<void> | undefined
+    const flushLogFile = (): Promise<void> => {
+      logFileFlushed ??= new Promise<void>((resolve) => {
+        if (logFile) logFile.end(() => resolve())
+        else resolve()
+      })
+      return logFileFlushed
     }
 
     let managerPromise: Promise<BoardManagers> | undefined
@@ -73,9 +88,11 @@ uncaught errors still reach the terminal.`
       try {
         const manager = await managerPromise
         await manager?.stop()
-        if (logFile) await new Promise<void>((resolve) => logFile!.end(() => resolve()))
       } catch {
         exitCode = 1
+      }
+      try {
+        await flushLogFile()
       } finally {
         clearTimeout(deadline)
         process.exit(exitCode)
@@ -93,11 +110,16 @@ uncaught errors still reach the terminal.`
     process.on('SIGTERM', onSignal)
 
     try {
+      const migrated = await migrateBoardLayoutIfNeeded(configDir, resolveRpcUrlForConfigDir(configDir))
+      for (const board of migrated) {
+        this.log(`Moved board ${board.from} to boards/${board.publicKey}/`)
+      }
+
       const config = loadConfig(configDir)
 
       if (config.boards.length === 0) {
         this.log('No boards configured. Waiting for boards to be added...')
-        this.log('Use "5chan board add <address>" to add a board.')
+        this.log('Use "5chan board add <name or public key>" to add a board.')
       }
 
       this.log(`Starting board managers for ${config.boards.length} board(s)...`)
@@ -132,6 +154,10 @@ uncaught errors still reach the terminal.`
         stdoutWrite(`Full log: ${logFilePath}\n`)
         stdoutWrite(`Or run: 5chan logs\n`)
       }
+      // The CLI prints the error thrown here after the log file is closed. Hand stdout and
+      // stderr back first, so it reaches the terminal instead of a closed file.
+      restoreOutput()
+      await flushLogFile()
       throw err
     }
   }

@@ -17,7 +17,7 @@ function makeStopFn(): BoardManagerResult['stop'] {
 
 function makeConfig(overrides?: Partial<MultiBoardConfig>): MultiBoardConfig {
   return {
-    boards: [{ address: 'a.bso' }, { address: 'b.bso' }],
+    boards: [{ publicKey: '12D3KooWabso' }, { publicKey: '12D3KooWbbso' }],
     ...overrides,
   }
 }
@@ -37,8 +37,8 @@ describe('startMultiBoardManager', () => {
     const result = await startMultiBoardManager(makeConfig(), '/test/config')
 
     expect(result.boardManagers.size).toBe(2)
-    expect(result.boardManagers.has('a.bso')).toBe(true)
-    expect(result.boardManagers.has('b.bso')).toBe(true)
+    expect(result.boardManagers.has('12D3KooWabso')).toBe(true)
+    expect(result.boardManagers.has('12D3KooWbbso')).toBe(true)
     expect(result.errors.size).toBe(0)
   })
 
@@ -48,15 +48,15 @@ describe('startMultiBoardManager', () => {
     const config = makeConfig({
       rpcUrl: 'ws://test:9138',
       defaults: { perPage: 20 },
-      boards: [{ address: 'x.bso', bumpLimit: 500 }],
+      boards: [{ publicKey: '12D3KooWxbso', bumpLimit: 500 }],
     })
 
     await startMultiBoardManager(config, '/test/config')
 
     const opts = mockStartBoardManager.mock.calls[0][0] as BoardManagerOptions
-    expect(opts.communityAddress).toBe('x.bso')
+    expect(opts.communityPublicKey).toBe('12D3KooWxbso')
     expect(opts.pkcRpcUrl).toBe('ws://test:9138')
-    expect(opts.boardDir).toBe(join('/test/config', 'boards', 'x.bso'))
+    expect(opts.boardDir).toBe(join('/test/config', 'boards', '12D3KooWxbso'))
     expect(opts.perPage).toBe(20)
     expect(opts.bumpLimit).toBe(500)
   })
@@ -69,9 +69,9 @@ describe('startMultiBoardManager', () => {
     const result = await startMultiBoardManager(makeConfig(), '/test/config')
 
     expect(result.boardManagers.size).toBe(1)
-    expect(result.boardManagers.has('b.bso')).toBe(true)
+    expect(result.boardManagers.has('12D3KooWbbso')).toBe(true)
     expect(result.errors.size).toBe(1)
-    expect(result.errors.get('a.bso')?.message).toBe('connection refused')
+    expect(result.errors.get('12D3KooWabso')?.message).toBe('connection refused')
   })
 
   it('throws AggregateError when ALL boards fail', async () => {
@@ -100,15 +100,15 @@ describe('startMultiBoardManager', () => {
     const order: string[] = []
 
     mockStartBoardManager.mockImplementation(async (opts: BoardManagerOptions) => {
-      order.push(opts.communityAddress)
+      order.push(opts.communityPublicKey)
       return { stop: makeStopFn() }
     })
 
     await startMultiBoardManager(makeConfig({
-      boards: [{ address: 'first.bso' }, { address: 'second.bso' }, { address: 'third.bso' }],
+      boards: [{ publicKey: '12D3KooWfirstbso' }, { publicKey: '12D3KooWsecondbso' }, { publicKey: '12D3KooWthirdbso' }],
     }), '/test/config')
 
-    expect(order).toEqual(['first.bso', 'second.bso', 'third.bso'])
+    expect(order).toEqual(['12D3KooWfirstbso', '12D3KooWsecondbso', '12D3KooWthirdbso'])
   })
 
   describe('stop()', () => {
@@ -149,6 +149,6 @@ describe('startMultiBoardManager', () => {
 
     const result = await startMultiBoardManager(makeConfig(), '/test/config')
 
-    expect(result.errors.get('a.bso')?.message).toBe('string error')
+    expect(result.errors.get('12D3KooWabso')?.message).toBe('string error')
   })
 })
