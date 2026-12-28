@@ -25,6 +25,10 @@ The board's bump order comes from [`@pkcprotocol/active-page-sort`](https://gith
 - After `archive_purge_seconds` has elapsed since archiving → purge via `createCommentModeration({ commentModeration: { purged: true } })`
 - Purging is time-based rather than activity-based, so it also runs on a periodic sweep (`PURGE_SWEEP_INTERVAL_SECONDS`, default 60s) instead of only when a `community.update` event arrives. Without the sweep, a board that went quiet after archiving would keep expired threads in the archive until unrelated activity woke the manager.
 
+**Recovering archive retention.** Only entries in the board's `state.json` have a purge deadline. Removing and re-adding the board deletes that history. A missing, unreadable or corrupt state file also starts the manager with an empty archive history. It cannot distinguish an old automatic archive from one a moderator archived by hand, so neither gets a new deadline. New archives still expire as usual. The capacity rule for boards without an archive below still applies.
+
+To preserve existing deadlines, stop the manager before removing the board, keep a private backup of its `state.json` (it also contains signing keys), and restore it to the same board's directory before restarting. Without a trusted backup, review older archives manually.
+
 ### Feature 4: Boards without an archive
 
 A board whose community record sets `features.noArchive: true` has no archive, like 4chan's /b/ and /trash/:
