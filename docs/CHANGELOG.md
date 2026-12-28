@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.8](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.7...v0.3.8) (2026-12-28)
+
+### Bug Fixes
+
+* preserve a new board lock when timestamps match ([#44](https://github.com/bitsocialnet/5chan-board-manager/issues/44)) ([303c89b](https://github.com/bitsocialnet/5chan-board-manager/commit/303c89b09f978cb4b5ab02cbaa91e7e029896798))
+
 ## [0.3.7](https://github.com/bitsocialnet/5chan-board-manager/compare/v0.3.6...v0.3.7) (2026-12-28)
 
 ### Bug Fixes
