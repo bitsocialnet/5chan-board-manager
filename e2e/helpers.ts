@@ -117,16 +117,18 @@ export async function purgeAsModerator(
   })
 
   await new Promise<void>((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`purgeAsModerator timed out for ${commentCid}`)), 120_000)
-    mod.on('challengeverification', (msg: { challengeSuccess: boolean; reason?: string }) => {
+    const finish = (error?: unknown) => {
       clearTimeout(timeout)
-      if (msg.challengeSuccess) {
-        resolve()
-      } else {
-        reject(new Error(`Purge of ${commentCid} rejected: ${msg.reason}`))
-      }
-    })
-    mod.publish()
+      mod.removeListener('challengeverification', verdict)
+      if (error === undefined) resolve()
+      else reject(error)
+    }
+    const verdict = (msg: { challengeSuccess: boolean; reason?: string }) => {
+      finish(msg.challengeSuccess ? undefined : new Error(`Purge of ${commentCid} rejected: ${msg.reason}`))
+    }
+    const timeout = setTimeout(() => finish(new Error(`purgeAsModerator timed out for ${commentCid}`)), 120_000)
+    mod.once('challengeverification', verdict)
+    void mod.publish().catch((error: unknown) => finish(error ?? new Error('RPC publish failed')))
   })
 }
 

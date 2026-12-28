@@ -1,4 +1,6 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
+import Logger from '@pkcprotocol/pkc-logger'
 import { startBoardManager } from '../src/board-manager.js'
 import { saveState } from '../src/state.js'
 import type { PKCInstance, BoardManagerResult, Community } from '../src/types.js'
@@ -391,11 +393,33 @@ describe('board manager E2E', () => {
       }
     })
 
+    it('reports an RPC failure while publishing the moderator purge without waiting for a verdict', async () => {
+      const error = new Error('RPC publish failed')
+      const moderation = Object.assign(new EventEmitter(), { publish: vi.fn().mockRejectedValue(error) })
+      const rpc = { createCommentModeration: vi.fn().mockResolvedValue(moderation) } as unknown as PKCInstance
+      const signer = await pkc.createSigner()
+      try {
+        vi.useFakeTimers()
+        const actual = purgeAsModerator(rpc, 'community', 'cid', signer).catch((reason: unknown) => reason)
+        await vi.advanceTimersByTimeAsync(120_001)
+        expect(await actual).toBe(error)
+        expect(moderation.listenerCount('challengeverification')).toBe(0)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('stops tracking an archived thread that a moderator already purged by hand', async () => {
       const { sub, address } = await createTestCommunity(pkc)
       const { dir, statePath } = createTempStateDir()
       let boardManager: BoardManagerResult | undefined
 
+      const debug = process.env.DEBUG
+      const verdicts: string[] = []
+      Logger.enable('bitsocial:5chan-board-manager:archiver')
+      const detach = Logger.addListener((entry) => {
+        if (entry.msg.includes('already purged')) verdicts.push(entry.msg)
+      })
       try {
         const t1 = await publishThread(pkc, address, 'Purged By Hand')
         await waitForThreadInPages(sub, t1.cid)
@@ -420,15 +444,18 @@ describe('board manager E2E', () => {
           archivePurgeSeconds: 1,
           purgeSweepIntervalMs: 2_000,
         })
-        await waitForPurgedFromState(statePath, t1.cid, 60_000)
-
-        // A purge the board rejected for any other reason is tracked again and retried on the next
-        // sweep. This one is done, so T1 stays untracked across several sweeps.
-        for (let i = 0; i < 24; i++) {
-          await new Promise((resolve) => setTimeout(resolve, 250))
-          expect(readStateFile(statePath).archivedThreads[t1.cid]).toBeUndefined()
-        }
+        // publish() can remove the state before any verdict. Wait for the
+        // actual already-gone rejection so a changed SDK reason fails the test.
+        await vi.waitFor(() => {
+          expect(verdicts.some((msg) => msg.includes(t1.cid))).toBe(true)
+        }, { timeout: 60_000 })
+        await boardManager.stop()
+        boardManager = undefined
+        expect(readStateFile(statePath).archivedThreads[t1.cid]).toBeUndefined()
       } finally {
+        detach()
+        if (debug) Logger.enable(debug)
+        else Logger.disable()
         if (boardManager) await boardManager.stop()
         await sub.stop()
         cleanupTempDir(dir)

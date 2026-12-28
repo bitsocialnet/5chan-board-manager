@@ -54,6 +54,18 @@ export async function startBoardManagers(
   let reloadPending = false
   let stopped = false
 
+  // A reload and shutdown can encounter the same child before either has
+  // finished draining it. Only one caller may tear down its RPC and lock.
+  const stopping = new WeakMap<BoardManagerResult, Promise<void>>()
+  function stopOnce(manager: BoardManagerResult): Promise<void> {
+    let task = stopping.get(manager)
+    if (!task) {
+      task = Promise.resolve().then(() => manager.stop())
+      stopping.set(manager, task)
+    }
+    return task
+  }
+
   function recordStartFailure(publicKey: string, err: unknown): void {
     const error = err instanceof Error ? err : new Error(String(err))
     const failures = (startRetries.get(publicKey)?.failures ?? 0) + 1
@@ -192,7 +204,7 @@ export async function startBoardManagers(
       if (manager) {
         try {
           boardLog(publicKey)(`stopping board manager for removed board ${publicKey}`)
-          await manager.stop()
+          await stopOnce(manager)
         } catch (err) {
           boardLog(publicKey).error(`failed to stop board manager for ${publicKey}: ${err}`)
         }
@@ -210,7 +222,7 @@ export async function startBoardManagers(
       if (manager) {
         try {
           boardLog(board.publicKey)(`stopping board manager for changed board ${board.publicKey}`)
-          await manager.stop()
+          await stopOnce(manager)
         } catch (err) {
           boardLog(board.publicKey).error(`failed to stop board manager for ${board.publicKey}: ${err}`)
         }
@@ -259,7 +271,16 @@ export async function startBoardManagers(
       const retry = startRetries.get(board.publicKey)
       if (!retry || Date.now() < retry.retryAt || boardManagers.has(board.publicKey)) continue
 
-      const options = resolveBoardManagerOptions(board, config, configDir)
+      // A previous retry may have waited for RPC while this board was
+      // removed or edited. Never recreate its state directory from a stale
+      // snapshot. A fresh pass will reconcile the new settings.
+      const current = loadConfig(configDir)
+      const diff = diffConfigsWithGlobal(config, current)
+      if (diff.removed.includes(board.publicKey) || diff.changed.some((entry) => entry.publicKey === board.publicKey)) {
+        reloadPending = true
+        continue
+      }
+      const options = resolveBoardManagerOptions(board, current, configDir)
       try {
         boardLog(board.publicKey)(`retrying board manager for ${board.publicKey} after ${retry.failures} failed start(s)`)
         const result = await startBoardManager({ ...options, ...runtimeOptions })
@@ -345,20 +366,28 @@ export async function startBoardManagers(
       stopped = true
       clearInterval(reconcileTimer)
       if (debounceTimer) clearTimeout(debounceTimer)
-      await Promise.all(watchers.map((w) => w.close()))
-      // A retry or hot reload may still register a manager or be stopping an old one.
-      // Take the shutdown snapshot only after that pass has finished.
-      await reloading
-      const results = await Promise.allSettled(
-        [...boardManagers.entries()].map(async ([publicKey, manager]) => {
+      // Give healthy children the entire shutdown window even if a retry
+      // is still blocked on RPC. Then drain any child that registered late.
+      const seen = new Set<BoardManagerResult>()
+      const stopChildren = () => Promise.allSettled(
+        [...boardManagers.entries()].filter(([, manager]) => !seen.has(manager)).map(async ([publicKey, manager]) => {
+          seen.add(manager)
           try {
-            await manager.stop()
+            await stopOnce(manager)
           } catch (err) {
             boardLog(publicKey).error(`error stopping board manager for ${publicKey}: ${err}`)
             throw err
           }
         }),
       )
+      const early = stopChildren()
+      const closing = Promise.allSettled(watchers.map((watcher) => watcher.close()))
+      await reloading
+      const late = stopChildren()
+      const results = [...await early, ...await late]
+      for (const watcher of await closing) {
+        if (watcher.status === 'rejected') log.error(`failed to close config watcher: ${watcher.reason}`)
+      }
       const failures = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
       if (failures.length > 0) {
         log.error(`${failures.length} board manager(s) failed to stop cleanly`)

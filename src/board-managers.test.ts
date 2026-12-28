@@ -881,12 +881,45 @@ describe('startBoardManagers', () => {
         // Let stop() finish its actual watcher-close barrier before the retry settles.
         expect(close).toHaveBeenCalledTimes(2)
         await Promise.all(close.mock.results.map((result) => result.value))
+        const healthyStopCalls = vi.mocked(stopB).mock.calls.length
         finishStart({ stop: stopA })
         await stopping
+        expect(healthyStopCalls).toBe(1)
         expect(stopA).toHaveBeenCalledOnce()
         expect(stopB).toHaveBeenCalledOnce()
       } finally {
         close.mockRestore()
+      }
+    })
+
+    it('skips a retry removed while a different board was still starting', async () => {
+      const dir = tmpDir()
+      const boards = ['12D3KooWabso', '12D3KooWbbso', '12D3KooWcbso'].map((publicKey) => ({ publicKey }))
+      for (const board of boards) writeBoardConfig(dir, board)
+      let finishStart!: (child: BoardManagerResult) => void
+      const pending = new Promise<BoardManagerResult>((resolve) => { finishStart = resolve })
+      mockStartBoardManager
+        .mockRejectedValueOnce(new Error('offline A'))
+        .mockRejectedValueOnce(new Error('offline B'))
+        .mockResolvedValueOnce({ stop: makeStopFn() })
+        .mockReturnValueOnce(pending)
+        .mockResolvedValueOnce({ stop: makeStopFn() })
+      const manager = await startBoardManagers(dir, { boards })
+      try {
+        clockOffsetMs = 31_000
+        await waitForReload(() => expect(mockStartBoardManager).toHaveBeenCalledTimes(4))
+        const first = mockStartBoardManager.mock.calls[3]![0].communityPublicKey
+        const removed = first === boards[0]!.publicKey ? boards[1]!.publicKey : boards[0]!.publicKey
+        rmSync(join(dir, 'boards', removed), { recursive: true })
+        finishStart({ stop: makeStopFn() })
+        await waitForReload(() => {
+          expect(manager.boardManagers.has(first)).toBe(true)
+          expect(manager.errors.has(removed)).toBe(false)
+        })
+        expect(mockStartBoardManager).toHaveBeenCalledTimes(4)
+      } finally {
+        finishStart({ stop: makeStopFn() })
+        await manager.stop()
       }
     })
 

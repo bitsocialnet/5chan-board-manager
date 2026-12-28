@@ -1740,6 +1740,39 @@ describe('board manager logic', () => {
   })
 
   describe('moderations the board rejects', () => {
+    it.each(['expired', 'deleted'])('does not restore a rejected archive when its later %s purge is rejected', async (kind) => {
+      const { instance, publishedModerations } = createMockPKC()
+      const thread = mockThread('QmOverflow')
+      const mockSub = createMockCommunity({
+        pages: { active: { comments: [mockThread('QmKeep'), thread], nextCid: undefined } as Page },
+      })
+      vi.mocked(instance.getCommunity).mockResolvedValue(mockSub as unknown as Awaited<ReturnType<PKCInstance['getCommunity']>>)
+      const statePath = join(boardDir, 'state.json')
+      const manager = await startBoardManager({
+        communityPublicKey: 'board.bso', pkcRpcUrl: 'ws://localhost:9138', boardDir,
+        perPage: 1, pages: 1, purgeSweepIntervalMs: 0, archivePurgeSeconds: 60,
+      })
+      const clock = vi.spyOn(Date, 'now')
+      try {
+        await vi.waitFor(() => expect(loadState(statePath).archivedThreads.QmOverflow).toBeDefined())
+        if (kind === 'expired') clock.mockReturnValue(Date.now() + 120_000)
+        else Object.assign(thread, { deleted: true })
+        mockSub._triggerUpdate()
+        await vi.waitFor(() => expect(publishedModerations).toHaveLength(2))
+        expect(publishedModerations[1]?.commentModeration.purged).toBe(true)
+        rejectModeration(instance, 0, 'archive denied')
+        rejectModeration(instance, 1, 'purge denied')
+        expect(loadState(statePath).archivedThreads.QmOverflow).toBeUndefined()
+        Object.assign(thread, { deleted: false })
+        mockSub._triggerUpdate()
+        await vi.waitFor(() => expect(publishedModerations).toHaveLength(3))
+        expect(publishedModerations[2]?.commentModeration.archived).toBe(true)
+      } finally {
+        clock.mockRestore()
+        await manager.stop()
+      }
+    })
+
     it('forgets an archive the board rejected and archives the thread again on the next update', async () => {
       const { instance, publishedModerations } = createMockPKC()
       const mockSub = createMockCommunity({

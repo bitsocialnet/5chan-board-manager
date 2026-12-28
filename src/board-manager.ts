@@ -134,6 +134,9 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
   // Purges published on a board without an archive leave no state entry, so this keeps
   // the next update from republishing them before the board's pages reflect the change.
   const noArchivePurgedThreads = new Set<string>()
+  // A purge can take an archive out of state while its verdict is still
+  // pending. A rejected purge must never revive a rejected archive.
+  const rejectedArchives = new WeakSet<ArchivedThread>()
   // The bump limit lives in the board's page sort; checked against it once per start.
   let bumpLimitSyncPending = true
   // `state.holdArchivingUntilUpdatedAt` is set after a manager changed the sort's limit, or by
@@ -213,7 +216,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
    * deletes the record, so the comment was already purged (by hand, or by this manager before a
    * crash lost its state save), and retrying would only be rejected again on every pass.
    */
-  async function publishModeration(mod: CommentModeration, action: string, undo: () => void): Promise<void> {
+  async function publishModeration(mod: CommentModeration, action: string, apply: () => void, undo: () => void): Promise<void> {
     if (!fileLock.isCurrent()) throw new Error('Board state lock was removed')
     let published = false
     let rejection: string | undefined
@@ -242,7 +245,11 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     if (rejection !== undefined) {
       throw new Error(`${communityAddress} rejected ${action}: ${rejection}`)
     }
+    // Record the change in this same turn. A rejection delivered by the
+    // next microtask must see the entry it has to undo.
     published = true
+    apply()
+    saveState(statePath, state, fileLock)
   }
 
   async function archiveThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
@@ -255,18 +262,19 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     })
     let archived: ArchivedThread | undefined
     await publishModeration(mod, `archiving thread ${commentCid}`, () => {
+      archived = { archivedTimestamp: Math.floor(Date.now() / 1000) }
+      state.archivedThreads[commentCid] = archived
+    }, () => {
+      if (archived) rejectedArchives.add(archived)
       // Untracked, the thread is archived again on the next update instead of being purged later
       // as if it had spent the retention period in the archive
       if (archived !== undefined && state.archivedThreads[commentCid] === archived) {
         delete state.archivedThreads[commentCid]
       }
     })
-    archived = { archivedTimestamp: Math.floor(Date.now() / 1000) }
-    state.archivedThreads[commentCid] = archived
-    saveState(statePath, state, fileLock)
   }
 
-  async function purgeThread(commentCid: string, signer: Signer, reason: string): Promise<void> {
+  async function purgeThread(commentCid: string, signer: Signer, reason: string, withoutArchive = false): Promise<void> {
     commentLog(commentCid)(`purging thread ${commentCid}`)
     const mod = await pkc.createCommentModeration({
       commentCid,
@@ -276,14 +284,15 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     })
     const archived = state.archivedThreads[commentCid]
     await publishModeration(mod, `purging thread ${commentCid}`, () => {
+      delete state.archivedThreads[commentCid]
+      if (withoutArchive) noArchivePurgedThreads.add(commentCid)
+    }, () => {
       // Tracked again, the purge is retried instead of the thread staying in the archive for good
-      if (archived !== undefined && state.archivedThreads[commentCid] === undefined) {
+      if (archived !== undefined && !rejectedArchives.has(archived) && state.archivedThreads[commentCid] === undefined) {
         state.archivedThreads[commentCid] = archived
       }
       noArchivePurgedThreads.delete(commentCid)
     })
-    delete state.archivedThreads[commentCid]
-    saveState(statePath, state, fileLock)
   }
 
   async function purgeDeletedComment(commentCid: string, signer: Signer, reason: string, parentCid?: string): Promise<void> {
@@ -296,14 +305,12 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
     })
     const archived = state.archivedThreads[commentCid]
     await publishModeration(mod, `purging author-deleted comment ${commentCid}`, () => {
-      if (archived !== undefined && state.archivedThreads[commentCid] === undefined) {
+      delete state.archivedThreads[commentCid]
+    }, () => {
+      if (archived !== undefined && !rejectedArchives.has(archived) && state.archivedThreads[commentCid] === undefined) {
         state.archivedThreads[commentCid] = archived
       }
     })
-    if (state.archivedThreads[commentCid]) {
-      delete state.archivedThreads[commentCid]
-    }
-    saveState(statePath, state, fileLock)
   }
 
   /**
@@ -511,8 +518,7 @@ export async function startBoardManager(options: BoardManagerOptions): Promise<B
         // for such a board, so an archived thread would otherwise linger out of reach
         if (noArchivePurgedThreads.has(thread.cid)) continue
         try {
-          await purgeThread(thread.cid, signer, moderationReasons.purgeCapacity)
-          noArchivePurgedThreads.add(thread.cid)
+          await purgeThread(thread.cid, signer, moderationReasons.purgeCapacity, true)
         } catch (err) {
           commentLog(thread.cid).error(`failed to purge thread ${thread.cid}: ${err}`)
         }
